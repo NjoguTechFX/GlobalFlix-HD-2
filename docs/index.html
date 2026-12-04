@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GlobalFlix HD — Movies &amp; TV Series Discovery for Android</title>
+  <meta name="description" content="Explore trending movies, popular TV series, curated genres, and sync your personal watchlist on Android with GlobalFlix HD." />
+  <style>
+    :root {
+      --bg: #09090b;
+      --surface: #141417;
+      --surface-elevated: #1c1c22;
+      --border: #27272e;
+      --crimson: #e50914;
+      --crimson-dark: #b20710;
+      --gold: #f5c518;
+      --text: #fafafa;
+      --muted: #a1a1aa;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: radial-gradient(circle at top right, rgba(229, 9, 20, 0.16), transparent 45%),
+                  radial-gradient(circle at bottom left, rgba(245, 197, 24, 0.08), transparent 40%),
+                  var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    header {
+      border-bottom: 1px solid var(--border);
+      background: rgba(9, 9, 11, 0.88);
+      backdrop-filter: blur(10px);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 16px 0;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      font-size: 1.15rem;
+    }
+
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, var(--crimson), var(--crimson-dark));
+      display: grid;
+      place-items: center;
+      border: 1px solid rgba(245, 197, 24, 0.45);
+      font-size: 0.9rem;
+    }
+
+    .brand span.hd {
+      background: var(--gold);
+      color: #09090b;
+      font-size: 0.72rem;
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-weight: 800;
+    }
+
+    .nav-links {
+      display: flex;
+      gap: 20px;
+      font-size: 0.92rem;
+    }
+
+    .nav-links a {
+      color: var(--muted);
+      text-decoration: none;
+    }
+
+    .nav-links a:hover {
+      color: var(--text);
+    }
+
+    .hero {
+      padding: 64px 0 48px;
+      text-align: center;
+    }
+
+    .pill {
+      display: inline-block;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(245, 197, 24, 0.12);
+      border: 1px solid rgba(245, 197, 24, 0.35);
+      color: var(--gold);
+      font-size: 0.82rem;
+      font-weight: 600;
+      margin-bottom: 20px;
+    }
+
+    .hero h1 {
+      font-size: clamp(2rem, 5vw, 3.25rem);
+      line-height: 1.15;
+      font-weight: 800;
+      margin-bottom: 18px;
+    }
+
+    .hero p {
+      max-width: 660px;
+      margin: 0 auto 28px;
+      color: var(--muted);
+      font-size: 1.05rem;
+    }
+
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 12px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 13px 24px;
+      border-radius: 10px;
+      font-weight: 700;
+      text-decoration: none;
+      font-size: 0.95rem;
+      transition: transform 0.15s ease, opacity 0.15s ease;
+    }
+
+    .btn:hover {
+      transform: translateY(-1px);
+    }
+
+    .btn-primary {
+      background: var(--crimson);
+      color: var(--text);
+    }
+
+    .btn-secondary {
+      background: var(--surface-elevated);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+
+    section {
+      padding: 40px 0;
+    }
+
+    .section-title {
+      font-size: 1.5rem;
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+
+    .section-sub {
+      color: var(--muted);
+      margin-bottom: 26px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px;
+    }
+
+    .card-badge {
+      display: inline-block;
+      font-size: 0.75rem;
+      font-weight: 700;
+      color: var(--gold);
+      margin-bottom: 10px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
+    .card h3 {
+      font-size: 1.08rem;
+      margin-bottom: 8px;
+    }
+
+    .card p {
+      color: var(--muted);
+      font-size: 0.93rem;
+    }
+
+    .genres {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 12px;
+    }
+
+    .genre-chip {
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 0.88rem;
+    }
+
+    .faq-item {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+      margin-bottom: 12px;
+    }
+
+    .faq-item h3 {
+      font-size: 1rem;
+      margin-bottom: 6px;
+      color: var(--text);
+    }
+
+    .faq-item p {
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 28px 0 40px;
+      margin-top: 32px;
+      color: var(--muted);
+      font-size: 0.88rem;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <div class="brand">
+        <div class="brand-icon">&#9654;</div>
+        <span>GLOBALFLIX</span>
+        <span class="hd">HD</span>
+      </div>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#features">Features</a>
+        <a href="#genres">Genres</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <span class="pill">Native Android Entertainment Experience</span>
+      <h1>Discover Movies &amp; TV Series in One Sleek Dark Interface</h1>
+      <p>
+        GlobalFlix HD brings trending releases, top-rated cinema picks, multi-genre browsing,
+        instant search, and personal watchlist syncing together in a fast Material 3 Android app.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="#features">Explore App Features</a>
+        <a class="btn btn-secondary" href="#faq">Android Requirements</a>
+      </div>
+    </section>
+
+    <section id="features">
+      <h2 class="section-title">Built for Effortless Browsing &amp; Viewing</h2>
+      <p class="section-sub">Clean dark cinema styling tailored for phones, foldables, and Android tablets.</p>
+      <div class="grid">
+        <article class="card">
+          <span class="card-badge">Catalog</span>
+          <h3>Live Trending &amp; Top Picks</h3>
+          <p>Browse curated carousels for trending titles, top-rated films, popular TV shows, and Top 10 rankings.</p>
+        </article>
+        <article class="card">
+          <span class="card-badge">Playback</span>
+          <h3>Adaptive 16:9 Cinema Player</h3>
+          <p>Responsive player view with fullscreen mode, audio loudness boost controls, and season/episode selectors.</p>
+        </article>
+        <article class="card">
+          <span class="card-badge">Cloud Sync</span>
+          <h3>Personal Watchlist</h3>
+          <p>Bookmark movies and series to My List and sign in with Google to keep your saved titles synced.</p>
+        </article>
+        <article class="card">
+          <span class="card-badge">Discovery</span>
+          <h3>Instant Search &amp; Grid Mode</h3>
+          <p>Filter titles by genre, switch seamlessly between carousel rows and full-catalog grid view, or search anytime.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="genres">
+      <h2 class="section-title">Browse Across Every Mood</h2>
+      <p class="section-sub">Quickly filter movies and series with one-tap genre chips.</p>
+      <div class="genres">
+        <span class="genre-chip">Action</span>
+        <span class="genre-chip">Sci-Fi &amp; Fantasy</span>
+        <span class="genre-chip">Drama</span>
+        <span class="genre-chip">Comedy</span>
+        <span class="genre-chip">Thriller</span>
+        <span class="genre-chip">Horror</span>
+        <span class="genre-chip">Animation</span>
+        <span class="genre-chip">Documentary</span>
+      </div>
+    </section>
+
+    <section id="faq">
+      <h2 class="section-title">Frequently Asked Questions</h2>
+      <p class="section-sub">Quick details about GlobalFlix HD on Android.</p>
+      <div class="faq-item">
+        <h3>What Android version does GlobalFlix HD support?</h3>
+        <p>GlobalFlix HD supports Android 7.0 (API 24) and newer, including modern edge-to-edge displays and tablets.</p>
+      </div>
+      <div class="faq-item">
+        <h3>Can I save shows to watch later?</h3>
+        <p>Yes. Tap Watchlist on any title to save it locally or sign in with Google to keep your My List synced across devices.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="container">
+    <span>&copy; 2026 GlobalFlix HD. All rights reserved.</span>
+    <span>Built for Android with Jetpack Compose &amp; Material 3</span>
+  </footer>
+</body>
+</html>
