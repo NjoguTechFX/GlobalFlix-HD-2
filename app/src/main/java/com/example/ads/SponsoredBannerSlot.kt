@@ -1,287 +1,342 @@
 package com.example.ads
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Message
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
+import android.webkit.JsResult
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.Campaign
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.BuildConfig
+import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
-import com.example.ui.theme.CrimsonRed
-import com.example.ui.theme.CrimsonRedDark
 import com.example.ui.theme.DeepCharcoal
-import com.example.ui.theme.ElevatedCharcoal
 import com.example.ui.theme.MutedSilver
-import com.example.ui.theme.PitchBlack
-import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.YellowGold
+import kotlinx.coroutines.delay
 
-object DirectLinkSponsorManager {
-    fun resolveConfiguredUrl(): String? {
-        val raw = BuildConfig.ADSTERRA_DIRECT_LINK.trim()
-        if (raw.isEmpty() || raw == "YOUR_ADSTERRA_DIRECT_LINK") return null
-        val parsed = runCatching { Uri.parse(raw) }.getOrNull() ?: return null
-        val scheme = parsed.scheme?.lowercase().orEmpty()
-        val host = parsed.host?.trim().orEmpty()
-        return if ((scheme == "https" || scheme == "http") && host.isNotEmpty()) raw else null
-    }
+enum class AdsterraBannerFormat(
+    val widthDp: Int,
+    val heightDp: Int,
+    val zoneKey: String,
+    val scriptUrl: String,
+) {
+    BANNER_320X50(
+        widthDp = 320,
+        heightDp = 50,
+        zoneKey = "bdaf98ce8de129e1c2a6e5caa3b9c326",
+        scriptUrl = "https://bancadeltempoidea.org/22/bdaf98ce8de129e1c2a6e5caa3b9c326",
+    ),
+    MREC_300X250(
+        widthDp = 300,
+        heightDp = 250,
+        zoneKey = "fe8b882e8e7f49200b2e06fc44e1d2ac",
+        scriptUrl = "https://bancadeltempoidea.org/22/fe8b882e8e7f49200b2e06fc44e1d2ac",
+    ),
+}
 
-    fun isConfigured(): Boolean = resolveConfiguredUrl() != null
+private const val ADSTERRA_REGISTERED_BASE_URL = "https://njogutechfx.github.io/"
+private const val TAG = "AdsterraBanner"
 
-    fun openSponsoredLink(context: Context): Boolean {
-        val url = resolveConfiguredUrl() ?: return false
-        return runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
+private fun buildAdsterraBannerHtml(format: AdsterraBannerFormat): String = """
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+      <style>
+        html, body {
+          margin: 0;
+          padding: 0;
+          width: ${format.widthDp}px;
+          height: ${format.heightDp}px;
+          background-color: #141417;
+          overflow: hidden;
+        }
+        #ad-slot-frame {
+          width: ${format.widthDp}px;
+          height: ${format.heightDp}px;
+          margin: 0;
+          padding: 0;
+          overflow: hidden;
+          text-align: center;
+        }
+      </style>
+    </head>
+    <body>
+      <div id="ad-slot-frame">
+        <script type="text/javascript" data-cfasync="false">
+          window.atOptions = {
+            'key' : '${format.zoneKey}',
+            'format' : 'iframe',
+            'height' : ${format.heightDp},
+            'width' : ${format.widthDp},
+            'params' : {}
+          };
+          var atOptions = window.atOptions;
+        </script>
+        <script type="text/javascript" data-cfasync="false" src="${format.scriptUrl}"></script>
+      </div>
+    </body>
+    </html>
+""".trimIndent()
+
+private fun launchExternalAdUrl(context: Context, uri: Uri) {
+    val scheme = uri.scheme?.lowercase().orEmpty()
+    if (scheme != "http" && scheme != "https") return
+    runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
     }
 }
 
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun SponsoredBannerSlot(
-    isFeaturedCard: Boolean,
+    format: AdsterraBannerFormat,
     testTag: String,
     modifier: Modifier = Modifier,
 ) {
-    if (!DirectLinkSponsorManager.isConfigured()) return
+    var pageFinished by remember(format) { mutableStateOf(false) }
+    var showSpinner by remember(format) { mutableStateOf(true) }
+    var webViewRef by remember(format) { mutableStateOf<WebView?>(null) }
 
-    val context = LocalContext.current
-    val openLink = {
-        DirectLinkSponsorManager.openSponsoredLink(context)
-        Unit
-    }
-
-    val bannerBrush = Brush.horizontalGradient(
-        colors = listOf(
-            CrimsonRedDark.copy(alpha = 0.24f),
-            DeepCharcoal,
-            ElevatedCharcoal,
-        ),
-    )
-
-    if (isFeaturedCard) {
-        Surface(
-            onClick = openLink,
-            shape = RoundedCornerShape(16.dp),
-            color = DeepCharcoal,
-            border = BorderStroke(1.dp, YellowGold.copy(alpha = 0.35f)),
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-                .minimumInteractiveComponentSize()
-                .testTag(testTag),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(bannerBrush)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .background(YellowGold.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.sponsored_badge).uppercase(),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = YellowGold,
-                            )
-                        }
-                        Text(
-                            text = stringResource(R.string.sponsored_partner_tag),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MutedSilver,
-                        )
-                    }
-
-                    Icon(
-                        imageVector = Icons.Default.Campaign,
-                        contentDescription = null,
-                        tint = YellowGold,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-
-                Text(
-                    text = stringResource(R.string.sponsored_featured_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = PureWhite,
-                )
-
-                Text(
-                    text = stringResource(R.string.sponsored_featured_subtitle),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MutedSilver,
-                )
-
-                Button(
-                    onClick = openLink,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = CrimsonRed,
-                        contentColor = PureWhite,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("${testTag}_cta"),
-                ) {
-                    Text(
-                        text = stringResource(R.string.sponsored_featured_cta),
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
+    LaunchedEffect(format, pageFinished) {
+        if (!pageFinished) return@LaunchedEffect
+        for (attempt in 0 until 10) {
+            delay(450L)
+            val view = webViewRef ?: break
+            var rendered = false
+            view.evaluateJavascript(
+                "(function(){var c=document.getElementById('ad-slot-frame');if(!c)return '0';var el=c.querySelector('iframe,img,a,ins');return (el && (el.offsetWidth>0 || el.offsetHeight>0))?'1':'0';})();",
+            ) { result ->
+                if (result?.trim('"') == "1") {
+                    rendered = true
+                    showSpinner = false
                 }
             }
+            delay(150L)
+            if (rendered) break
         }
-    } else {
-        Surface(
-            onClick = openLink,
-            shape = RoundedCornerShape(14.dp),
-            color = DeepCharcoal,
-            border = BorderStroke(1.dp, SubtleBorder),
-            modifier = modifier
+        showSpinner = false
+    }
+
+    DisposableEffect(format) {
+        onDispose {
+            webViewRef?.stopLoading()
+            webViewRef?.destroy()
+            webViewRef = null
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = DeepCharcoal,
+        border = BorderStroke(1.dp, SubtleBorder),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 10.dp)
+            .testTag(testTag),
+    ) {
+        Column(
+            modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-                .minimumInteractiveComponentSize()
-                .testTag(testTag),
+                .padding(horizontal = 4.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(
+            Text(
+                text = stringResource(R.string.sponsored_badge),
+                style = MaterialTheme.typography.labelSmall,
+                color = MutedSilver,
+            )
+
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .background(bannerBrush)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    .width(format.widthDp.dp)
+                    .height(format.heightDp.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .background(CrimsonRed.copy(alpha = 0.18f), RoundedCornerShape(10.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Campaign,
-                        contentDescription = null,
-                        tint = YellowGold,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .background(YellowGold, RoundedCornerShape(4.dp))
-                                .padding(horizontal = 5.dp, vertical = 1.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.sponsored_badge).uppercase(),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = PitchBlack,
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
                             )
-                        }
-                        Text(
-                            text = stringResource(R.string.sponsored_compact_title),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = PureWhite,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Text(
-                        text = stringResource(R.string.sponsored_compact_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MutedSilver,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                            setBackgroundColor(DeepCharcoal.toArgb())
+                            setLayerType(View.LAYER_TYPE_NONE, null)
+                            isVerticalScrollBarEnabled = false
+                            isHorizontalScrollBarEnabled = false
 
-                OutlinedButton(
-                    onClick = openLink,
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                    border = BorderStroke(1.dp, YellowGold.copy(alpha = 0.55f)),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = ElevatedCharcoal,
-                        contentColor = YellowGold,
-                    ),
+                            val adWebView = this
+                            CookieManager.getInstance().apply {
+                                setAcceptCookie(true)
+                                setAcceptThirdPartyCookies(adWebView, true)
+                            }
+
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = true
+                                loadsImagesAutomatically = true
+                                blockNetworkImage = false
+                                useWideViewPort = false
+                                loadWithOverviewMode = false
+                                textZoom = 100
+                                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                setSupportMultipleWindows(true)
+                                javaScriptCanOpenWindowsAutomatically = true
+                                userAgentString = userAgentString?.replace("; wv", "") ?: userAgentString
+                            }
+
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                    if (consoleMessage != null) {
+                                        Log.d(TAG, "${format.name}: ${consoleMessage.message()}")
+                                    }
+                                    return true
+                                }
+
+                                override fun onCreateWindow(
+                                    view: WebView?,
+                                    isDialog: Boolean,
+                                    isUserGesture: Boolean,
+                                    resultMsg: Message?,
+                                ): Boolean {
+                                    if (!isUserGesture || resultMsg == null) return false
+                                    val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                                    val popupWebView = WebView(ctx).apply {
+                                        webViewClient = object : WebViewClient() {
+                                            override fun shouldOverrideUrlLoading(
+                                                popupView: WebView?,
+                                                request: WebResourceRequest?,
+                                            ): Boolean {
+                                                request?.url?.let { launchExternalAdUrl(ctx, it) }
+                                                popupView?.destroy()
+                                                return true
+                                            }
+                                        }
+                                    }
+                                    transport.webView = popupWebView
+                                    resultMsg.sendToTarget()
+                                    return true
+                                }
+
+                                override fun onJsAlert(
+                                    view: WebView?,
+                                    url: String?,
+                                    message: String?,
+                                    result: JsResult?,
+                                ): Boolean {
+                                    result?.cancel()
+                                    return true
+                                }
+
+                                override fun onJsConfirm(
+                                    view: WebView?,
+                                    url: String?,
+                                    message: String?,
+                                    result: JsResult?,
+                                ): Boolean {
+                                    result?.cancel()
+                                    return true
+                                }
+                            }
+
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                    pageFinished = false
+                                    showSpinner = true
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    pageFinished = true
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?,
+                                ) {
+                                    Log.w(TAG, "${format.name} error: ${error?.description}")
+                                    if (request?.isForMainFrame == true) {
+                                        showSpinner = false
+                                    }
+                                }
+
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): Boolean {
+                                    val uri = request?.url ?: return false
+                                    if (request.hasGesture()) {
+                                        launchExternalAdUrl(ctx, uri)
+                                        return true
+                                    }
+                                    return false
+                                }
+                            }
+
+                            loadDataWithBaseURL(
+                                ADSTERRA_REGISTERED_BASE_URL,
+                                buildAdsterraBannerHtml(format),
+                                "text/html",
+                                "UTF-8",
+                                ADSTERRA_REGISTERED_BASE_URL,
+                            )
+                            webViewRef = this
+                        }
+                    },
                     modifier = Modifier
-                        .height(44.dp)
-                        .minimumInteractiveComponentSize()
-                        .testTag("${testTag}_cta"),
-                ) {
-                    Text(
-                        text = stringResource(R.string.sponsored_compact_cta),
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
+                        .width(format.widthDp.dp)
+                        .height(format.heightDp.dp),
+                )
+
+                if (showSpinner) {
+                    CircularProgressIndicator(
+                        color = YellowGold.copy(alpha = 0.7f),
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }

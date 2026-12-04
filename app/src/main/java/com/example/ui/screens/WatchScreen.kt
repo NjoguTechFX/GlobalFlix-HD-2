@@ -100,6 +100,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.ads.AdsterraBannerFormat
 import com.example.ads.SponsoredBannerSlot
 import com.example.model.DEFAULT_STREAMING_SERVERS
 import com.example.model.MediaItem
@@ -662,7 +663,7 @@ fun WatchScreen(
             }
 
             SponsoredBannerSlot(
-                isFeaturedCard = true,
+                format = AdsterraBannerFormat.MREC_300X250,
                 testTag = "watch_synopsis_mrec_slot",
             )
 

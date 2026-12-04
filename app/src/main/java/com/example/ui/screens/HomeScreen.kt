@@ -65,6 +65,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ads.AdsterraBannerFormat
 import com.example.ads.SponsoredBannerSlot
 import com.example.model.MediaItem
 import com.example.model.MediaType
@@ -393,7 +394,7 @@ fun HomeScreen(
                                         if (index == 1 || (index == 4 && sections.size >= 6)) {
                                             item(key = "home_ad_banner_$index") {
                                                 SponsoredBannerSlot(
-                                                    isFeaturedCard = false,
+                                                    format = AdsterraBannerFormat.BANNER_320X50,
                                                     testTag = "home_banner_slot_$index",
                                                 )
                                             }
