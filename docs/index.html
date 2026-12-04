@@ -89,7 +89,8 @@
 
     .nav-links {
       display: flex;
-      gap: 20px;
+      align-items: center;
+      gap: 18px;
       font-size: 0.92rem;
     }
 
@@ -100,6 +101,30 @@
 
     .nav-links a:hover {
       color: var(--text);
+    }
+
+    .nav-install-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      background: var(--crimson);
+      color: var(--text) !important;
+      font-weight: 700;
+      font-size: 0.85rem;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+
+    .nav-install-btn:hover {
+      background: var(--crimson-dark);
+    }
+
+    @media (max-width: 560px) {
+      .nav-links a.hide-mobile {
+        display: none;
+      }
     }
 
     .hero {
@@ -272,9 +297,16 @@
         <span class="hd">HD</span>
       </div>
       <nav class="nav-links" aria-label="Primary navigation">
-        <a href="#features">Features</a>
-        <a href="#genres">Genres</a>
-        <a href="#faq">FAQ</a>
+        <a class="hide-mobile" href="#features">Features</a>
+        <a class="hide-mobile" href="#genres">Genres</a>
+        <a class="hide-mobile" href="#faq">FAQ</a>
+        <a
+          class="nav-install-btn"
+          href="./GlobalFlixHD.apk"
+          download="GlobalFlixHD.apk"
+        >
+          &#11015; Install App
+        </a>
       </nav>
     </div>
   </header>
@@ -288,21 +320,18 @@
         instant search, and personal watchlist syncing together in a fast Material 3 Android app.
       </p>
       <div class="cta-row">
-        <a class="btn btn-primary" href="#features">Explore App Features</a>
-        <a class="btn btn-secondary" href="#faq">Android Requirements</a>
+        <a
+          class="btn btn-primary"
+          href="./GlobalFlixHD.apk"
+          download="GlobalFlixHD.apk"
+        >
+          &#11015;&nbsp; Download &amp; Install App (APK)
+        </a>
+        <a class="btn btn-secondary" href="#features">Explore Features</a>
       </div>
-      <div style="margin: 28px auto 0; width: 320px; height: 50px; overflow: hidden;">
-        <script>
-          atOptions = {
-            'key' : 'bdaf98ce8de129e1c2a6e5caa3b9c326',
-            'format' : 'iframe',
-            'height' : 50,
-            'width' : 320,
-            'params' : {}
-          };
-        </script>
-        <script data-cfasync="false" src="https://bancadeltempoidea.org/22/bdaf98ce8de129e1c2a6e5caa3b9c326"></script>
-      </div>
+      <p style="margin: 12px auto 0; font-size: 0.84rem; color: var(--muted);">
+        Official Android Package (<strong style="color: var(--gold);">GlobalFlixHD.apk</strong>) &bull; Android 7.0+ &bull; ~30 MB
+      </p>
     </section>
 
     <section id="features">
@@ -349,7 +378,11 @@
 
     <section id="faq">
       <h2 class="section-title">Frequently Asked Questions</h2>
-      <p class="section-sub">Quick details about GlobalFlix HD on Android.</p>
+      <p class="section-sub">Quick details about downloading and using GlobalFlix HD on Android.</p>
+      <div class="faq-item">
+        <h3>How do I install GlobalFlix HD on Android?</h3>
+        <p>Tap <strong>Download &amp; Install App (APK)</strong> at the top of the page, open the downloaded <strong>GlobalFlixHD.apk</strong> file from your notifications or Downloads folder, and tap <strong>Install</strong>.</p>
+      </div>
       <div class="faq-item">
         <h3>What Android version does GlobalFlix HD support?</h3>
         <p>GlobalFlix HD supports Android 7.0 (API 24) and newer, including modern edge-to-edge displays and tablets.</p>
