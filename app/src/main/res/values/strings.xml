@@ -1,0 +1,31 @@
+<resources>
+    <string name="app_name">GlobalFlix HD</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_movies">Movies</string>
+    <string name="nav_tv">TV Shows</string>
+    <string name="nav_my_list">My List</string>
+    <string name="search_placeholder">Search movies, series, genres…</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="sign_in_short">Sign In</string>
+    <string name="sign_out">Sign Out</string>
+    <string name="my_watchlist_shortcut">My Watchlist</string>
+    <string name="watch_now">Watch Now</string>
+    <string name="add_watchlist">+ Watchlist</string>
+    <string name="in_watchlist">In Watchlist</string>
+    <string name="trending_now">Trending Now</string>
+    <string name="top_rated_movies">Top Rated Movies</string>
+    <string name="popular_tv_series">Popular TV Series</string>
+    <string name="popup_blocker_label">Popup Blocker</string>
+    <string name="popup_blocker_on">ON</string>
+    <string name="popup_blocker_off">OFF</string>
+    <string name="demo_catalog_notice">Preview catalog active • Add SUPABASE_URL &amp; SUPABASE_ANON_KEY in Secrets for live DB sync</string>
+    <string name="auth_guest_notice">Guest preview mode • Sign in with Google to sync your personal watchlist across devices</string>
+    <string name="sponsored_badge">Sponsored</string>
+    <string name="sponsored_partner_tag">Partner Offer</string>
+    <string name="sponsored_compact_title">Featured Partner Spotlight</string>
+    <string name="sponsored_compact_subtitle">Support free HD streaming • Explore curated offers</string>
+    <string name="sponsored_compact_cta">Explore</string>
+    <string name="sponsored_featured_title">Support Free HD Streaming</string>
+    <string name="sponsored_featured_subtitle">Check out featured partner offers in your browser to help keep streams free and fast.</string>
+    <string name="sponsored_featured_cta">Visit Partner</string>
+</resources>

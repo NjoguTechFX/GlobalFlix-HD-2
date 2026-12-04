@@ -1,0 +1,79 @@
+{
+  "entities": {
+    "WatchlistItem": {
+      "title": "WatchlistItem",
+      "description": "A movie or TV series saved to an authenticated user's personal watchlist.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase user UID owning this watchlist entry."
+        },
+        "mediaId": {
+          "type": "string",
+          "description": "Identifier of the media item matching the document ID."
+        },
+        "tmdbId": {
+          "type": "integer",
+          "description": "TMDB numeric identifier for multi-server embed resolution."
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title of the movie or TV series."
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["movie", "tv"],
+          "description": "Whether this item is a movie or tv series."
+        },
+        "posterUrl": {
+          "type": "string",
+          "description": "Poster image URL or bundled key."
+        },
+        "rating": {
+          "type": "number",
+          "description": "IMDb/TMDB score out of 10."
+        },
+        "releaseYear": {
+          "type": "integer",
+          "description": "Release year of the title."
+        },
+        "genre": {
+          "type": "string",
+          "description": "Primary genre label."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on mutation."
+        }
+      },
+      "required": [
+        "userId",
+        "mediaId",
+        "tmdbId",
+        "title",
+        "mediaType",
+        "posterUrl",
+        "rating",
+        "releaseYear",
+        "genre",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/watchlist/{mediaId}": {
+      "schema": {
+        "$ref": "#/entities/WatchlistItem"
+      },
+      "description": "Per-user synced watchlist items scoped strictly to the authenticated user."
+    }
+  }
+}

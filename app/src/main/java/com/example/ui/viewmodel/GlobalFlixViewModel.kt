@@ -1,0 +1,736 @@
+package com.example.ui.viewmodel
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.CatalogDataSource
+import com.example.data.FallbackCatalog
+import com.example.data.SupabaseCatalogRepository
+import com.example.data.TmdbFetchResult
+import com.example.data.TmdbRepository
+import com.example.data.WatchlistRepository
+import com.example.model.MediaItem
+import com.example.model.MediaType
+import com.example.model.SeasonInfo
+import com.example.model.StreamingGenre
+import com.example.model.WatchlistItem
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class NavCategory(val label: String) {
+    HOME("Home"),
+    MOVIES("Movies"),
+    TV_SHOWS("TV Shows"),
+    MY_LIST("My List"),
+}
+
+data class MediaSection(
+    val id: String,
+    val title: String,
+    val items: List<MediaItem>,
+    val isTopTen: Boolean = false,
+)
+
+sealed interface WatchlistStreamState {
+    data object Guest : WatchlistStreamState
+    data object Loading : WatchlistStreamState
+    data class Synced(val items: List<WatchlistItem>) : WatchlistStreamState
+    data class Error(val message: String) : WatchlistStreamState
+}
+
+data class GlobalFlixUiState(
+    val allMedia: List<MediaItem> = FallbackCatalog.items,
+    val liveTrending: List<MediaItem> = emptyList(),
+    val liveTopMovies: List<MediaItem> = emptyList(),
+    val livePopularMovies: List<MediaItem> = emptyList(),
+    val liveNowPlayingMovies: List<MediaItem> = emptyList(),
+    val livePopularTv: List<MediaItem> = emptyList(),
+    val liveTopRatedTv: List<MediaItem> = emptyList(),
+    val liveGenreMovies: Map<StreamingGenre, List<MediaItem>> = emptyMap(),
+    val liveGenreTv: Map<StreamingGenre, List<MediaItem>> = emptyMap(),
+    val liveSearchResults: List<MediaItem> = emptyList(),
+    val isSearchingLive: Boolean = false,
+    val selectedCategory: NavCategory = NavCategory.HOME,
+    val selectedGenre: StreamingGenre = StreamingGenre.ALL,
+    val searchQuery: String = "",
+    val watchlistIds: Set<String> = emptySet(),
+    val catalogSource: CatalogDataSource = CatalogDataSource.PREVIEW_FALLBACK,
+    val catalogNotice: String? = null,
+    val noticeDismissed: Boolean = false,
+    val isRefreshingCatalog: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val snackbarMessage: String? = null,
+    val isSignedIn: Boolean = false,
+) {
+    val allMovies: List<MediaItem>
+        get() = allMedia.filter { it.type == MediaType.MOVIE }
+
+    val allTvShows: List<MediaItem>
+        get() = allMedia.filter { it.type == MediaType.TV }
+
+    val heroItem: MediaItem?
+        get() {
+            val basePool = when (selectedCategory) {
+                NavCategory.MOVIES -> popularMovies.ifEmpty { topRatedMovies }
+                NavCategory.TV_SHOWS -> popularTvSeries
+                else -> trendingItems.ifEmpty { allMedia }
+            }
+            val genrePool = if (selectedGenre == StreamingGenre.ALL) {
+                basePool
+            } else {
+                basePool.filter { it.matchesGenre(selectedGenre) }
+                    .ifEmpty {
+                        when (selectedCategory) {
+                            NavCategory.MOVIES -> allMovies.filter { it.matchesGenre(selectedGenre) }
+                            NavCategory.TV_SHOWS -> allTvShows.filter { it.matchesGenre(selectedGenre) }
+                            else -> allMedia.filter { it.matchesGenre(selectedGenre) }
+                        }
+                    }
+            }
+            return genrePool.firstOrNull { it.isFeatured }
+                ?: genrePool.firstOrNull()
+                ?: basePool.firstOrNull()
+        }
+
+    val filteredSearchResults: List<MediaItem>
+        get() {
+            val q = searchQuery.trim()
+            if (q.isEmpty()) return emptyList()
+            if (liveSearchResults.isNotEmpty()) return liveSearchResults
+            return allMedia.filter { item ->
+                item.title.contains(q, ignoreCase = true) ||
+                    item.genre.contains(q, ignoreCase = true) ||
+                    item.releaseYear.toString().contains(q)
+            }
+        }
+
+    val trendingItems: List<MediaItem>
+        get() = liveTrending.ifEmpty {
+            allMedia.filter { it.isTrending }.ifEmpty { allMedia.take(10) }
+        }
+
+    val topRatedMovies: List<MediaItem>
+        get() = liveTopMovies.ifEmpty {
+            allMovies.sortedByDescending { it.rating }
+        }
+
+    val popularMovies: List<MediaItem>
+        get() = livePopularMovies.ifEmpty { allMovies }
+
+    val nowPlayingMovies: List<MediaItem>
+        get() = liveNowPlayingMovies.ifEmpty {
+            allMovies.filter { it.isTrending || it.releaseYear >= 2024 }
+        }
+
+    val popularTvSeries: List<MediaItem>
+        get() = livePopularTv.ifEmpty { allTvShows }
+
+    val topRatedTvSeries: List<MediaItem>
+        get() = liveTopRatedTv.ifEmpty {
+            allTvShows.sortedByDescending { it.rating }
+        }
+
+    val myListItems: List<MediaItem>
+        get() = allMedia.filter { watchlistIds.contains(it.id) }
+
+    val activeGenreItems: List<MediaItem>
+        get() {
+            val base = when (selectedCategory) {
+                NavCategory.MOVIES -> allMovies
+                NavCategory.TV_SHOWS -> allTvShows
+                NavCategory.MY_LIST -> myListItems
+                NavCategory.HOME -> allMedia
+            }.distinctBy { it.id }
+            return if (selectedGenre == StreamingGenre.ALL) {
+                base
+            } else {
+                val discovered = when (selectedCategory) {
+                    NavCategory.MOVIES -> liveGenreMovies[selectedGenre].orEmpty()
+                    NavCategory.TV_SHOWS -> liveGenreTv[selectedGenre].orEmpty()
+                    NavCategory.HOME -> interleaveLists(
+                        liveGenreMovies[selectedGenre].orEmpty(),
+                        liveGenreTv[selectedGenre].orEmpty(),
+                    )
+                    NavCategory.MY_LIST -> emptyList()
+                }
+                (discovered + base.filter { it.matchesGenre(selectedGenre) })
+                    .distinctBy { it.id }
+            }
+        }
+
+    val availableGenres: List<StreamingGenre>
+        get() {
+            val base = when (selectedCategory) {
+                NavCategory.MOVIES -> allMovies
+                NavCategory.TV_SHOWS -> allTvShows
+                NavCategory.MY_LIST -> myListItems
+                NavCategory.HOME -> allMedia
+            }
+            val populated = StreamingGenre.entries.filter { genre ->
+                if (genre == StreamingGenre.ALL) {
+                    true
+                } else {
+                    val hasDiscovered = when (selectedCategory) {
+                        NavCategory.MOVIES -> liveGenreMovies[genre].orEmpty().isNotEmpty()
+                        NavCategory.TV_SHOWS -> liveGenreTv[genre].orEmpty().isNotEmpty()
+                        NavCategory.HOME -> liveGenreMovies[genre].orEmpty().isNotEmpty() ||
+                            liveGenreTv[genre].orEmpty().isNotEmpty()
+                        NavCategory.MY_LIST -> false
+                    }
+                    hasDiscovered || base.any { it.matchesGenre(genre) }
+                }
+            }
+            return populated.ifEmpty { listOf(StreamingGenre.ALL) }
+        }
+
+    val browseSections: List<MediaSection>
+        get() = when (selectedCategory) {
+            NavCategory.HOME -> buildHomeSections()
+            NavCategory.MOVIES -> buildMovieSections()
+            NavCategory.TV_SHOWS -> buildTvSections()
+            NavCategory.MY_LIST -> emptyList()
+        }
+
+    private fun buildHomeSections(): List<MediaSection> {
+        if (selectedGenre != StreamingGenre.ALL) {
+            val matchingMovies = (liveGenreMovies[selectedGenre].orEmpty() +
+                allMovies.filter { it.matchesGenre(selectedGenre) }).distinctBy { it.id }
+            val matchingTv = (liveGenreTv[selectedGenre].orEmpty() +
+                allTvShows.filter { it.matchesGenre(selectedGenre) }).distinctBy { it.id }
+            return buildList {
+                if (matchingMovies.isNotEmpty()) {
+                    add(MediaSection("genre_movies_${selectedGenre.name}", "${selectedGenre.label} Movies", matchingMovies))
+                }
+                if (matchingTv.isNotEmpty()) {
+                    add(MediaSection("genre_tv_${selectedGenre.name}", "${selectedGenre.label} TV Shows", matchingTv))
+                }
+            }
+        }
+
+        val usedIds = mutableSetOf<String>()
+        fun takeFresh(candidates: List<MediaItem>): List<MediaItem> {
+            val fresh = candidates.distinctBy { it.id }.filter { it.id !in usedIds }
+            fresh.take(8).forEach { usedIds.add(it.id) }
+            return fresh
+        }
+
+        return buildList {
+            val topTen = trendingItems.distinctBy { it.id }.take(10)
+            if (topTen.isNotEmpty()) {
+                topTen.forEach { usedIds.add(it.id) }
+                add(MediaSection("home_top_10", "Top 10 Today", topTen, isTopTen = true))
+            }
+
+            val freshPopularMovies = takeFresh(popularMovies)
+            if (freshPopularMovies.isNotEmpty()) {
+                add(MediaSection("home_popular_movies", "Popular Movies", freshPopularMovies))
+            }
+
+            val freshPopularTv = takeFresh(popularTvSeries)
+            if (freshPopularTv.isNotEmpty()) {
+                add(MediaSection("home_popular_tv", "Popular TV Series", freshPopularTv))
+            }
+
+            val freshNowPlaying = takeFresh(nowPlayingMovies)
+            if (freshNowPlaying.isNotEmpty()) {
+                add(MediaSection("home_now_playing", "Now Playing & New Releases", freshNowPlaying))
+            }
+
+            val freshTopMovies = takeFresh(topRatedMovies)
+            if (freshTopMovies.isNotEmpty()) {
+                add(MediaSection("home_top_movies", "Critically Acclaimed Movies", freshTopMovies))
+            }
+
+            val freshTopTv = takeFresh(topRatedTvSeries)
+            if (freshTopTv.isNotEmpty()) {
+                add(MediaSection("home_top_tv", "Binge-Worthy Top TV", freshTopTv))
+            }
+
+            StreamingGenre.entries
+                .filter { it != StreamingGenre.ALL }
+                .forEach { genre ->
+                    val combinedGenrePool = (
+                        interleaveLists(
+                            liveGenreMovies[genre].orEmpty(),
+                            liveGenreTv[genre].orEmpty(),
+                        ) + allMedia.filter { it.matchesGenre(genre) }
+                        ).distinctBy { it.id }
+
+                    val freshGenreItems = takeFresh(combinedGenrePool)
+                    if (freshGenreItems.isNotEmpty()) {
+                        add(MediaSection("home_genre_${genre.name}", genre.label, freshGenreItems))
+                    }
+                }
+        }
+    }
+
+    private fun buildMovieSections(): List<MediaSection> {
+        if (selectedGenre != StreamingGenre.ALL) {
+            val matching = (liveGenreMovies[selectedGenre].orEmpty() +
+                allMovies.filter { it.matchesGenre(selectedGenre) }).distinctBy { it.id }
+            val topRated = matching.sortedByDescending { it.rating }
+            return buildList {
+                if (matching.isNotEmpty()) {
+                    add(MediaSection("movies_genre_popular_${selectedGenre.name}", "Popular ${selectedGenre.label}", matching))
+                }
+                if (topRated.size > 4) {
+                    val freshTop = topRated.filter { item -> matching.take(6).none { it.id == item.id } }
+                    if (freshTop.isNotEmpty()) {
+                        add(MediaSection("movies_genre_top_${selectedGenre.name}", "Top Rated ${selectedGenre.label}", freshTop))
+                    }
+                }
+            }
+        }
+
+        val usedIds = mutableSetOf<String>()
+        fun takeFresh(candidates: List<MediaItem>): List<MediaItem> {
+            val fresh = candidates.distinctBy { it.id }.filter { it.id !in usedIds }
+            fresh.take(8).forEach { usedIds.add(it.id) }
+            return fresh
+        }
+
+        return buildList {
+            val topTenMovies = popularMovies.ifEmpty { topRatedMovies }.distinctBy { it.id }.take(10)
+            if (topTenMovies.isNotEmpty()) {
+                topTenMovies.forEach { usedIds.add(it.id) }
+                add(MediaSection("movies_top_10", "Top 10 Movies Today", topTenMovies, isTopTen = true))
+            }
+
+            val freshPopular = takeFresh(popularMovies)
+            if (freshPopular.isNotEmpty()) {
+                add(MediaSection("movies_popular", "Popular Blockbusters", freshPopular))
+            }
+
+            val freshNowPlaying = takeFresh(nowPlayingMovies)
+            if (freshNowPlaying.isNotEmpty()) {
+                add(MediaSection("movies_now_playing", "Now Playing & New Films", freshNowPlaying))
+            }
+
+            val freshTopRated = takeFresh(topRatedMovies)
+            if (freshTopRated.isNotEmpty()) {
+                add(MediaSection("movies_top_rated", "Top Rated Cinema", freshTopRated))
+            }
+
+            StreamingGenre.entries
+                .filter { it != StreamingGenre.ALL }
+                .forEach { genre ->
+                    val genrePool = (liveGenreMovies[genre].orEmpty() +
+                        allMovies.filter { it.matchesGenre(genre) }).distinctBy { it.id }
+                    val freshGenreMovies = takeFresh(genrePool)
+                    if (freshGenreMovies.isNotEmpty()) {
+                        add(MediaSection("movies_genre_${genre.name}", "${genre.label} Movies", freshGenreMovies))
+                    }
+                }
+        }
+    }
+
+    private fun buildTvSections(): List<MediaSection> {
+        if (selectedGenre != StreamingGenre.ALL) {
+            val matching = (liveGenreTv[selectedGenre].orEmpty() +
+                allTvShows.filter { it.matchesGenre(selectedGenre) }).distinctBy { it.id }
+            val topRated = matching.sortedByDescending { it.rating }
+            return buildList {
+                if (matching.isNotEmpty()) {
+                    add(MediaSection("tv_genre_popular_${selectedGenre.name}", "Popular ${selectedGenre.label} Series", matching))
+                }
+                if (topRated.size > 4) {
+                    val freshTop = topRated.filter { item -> matching.take(6).none { it.id == item.id } }
+                    if (freshTop.isNotEmpty()) {
+                        add(MediaSection("tv_genre_top_${selectedGenre.name}", "Top Rated ${selectedGenre.label} Series", freshTop))
+                    }
+                }
+            }
+        }
+
+        val usedIds = mutableSetOf<String>()
+        fun takeFresh(candidates: List<MediaItem>): List<MediaItem> {
+            val fresh = candidates.distinctBy { it.id }.filter { it.id !in usedIds }
+            fresh.take(8).forEach { usedIds.add(it.id) }
+            return fresh
+        }
+
+        return buildList {
+            val topTenTv = popularTvSeries.distinctBy { it.id }.take(10)
+            if (topTenTv.isNotEmpty()) {
+                topTenTv.forEach { usedIds.add(it.id) }
+                add(MediaSection("tv_top_10", "Top 10 TV Series Today", topTenTv, isTopTen = true))
+            }
+
+            val freshPopularTv = takeFresh(popularTvSeries)
+            if (freshPopularTv.isNotEmpty()) {
+                add(MediaSection("tv_popular", "Popular Series", freshPopularTv))
+            }
+
+            val freshTopTv = takeFresh(topRatedTvSeries)
+            if (freshTopTv.isNotEmpty()) {
+                add(MediaSection("tv_top_rated", "Critically Acclaimed Series", freshTopTv))
+            }
+
+            StreamingGenre.entries
+                .filter { it != StreamingGenre.ALL }
+                .forEach { genre ->
+                    val genrePool = (liveGenreTv[genre].orEmpty() +
+                        allTvShows.filter { it.matchesGenre(genre) }).distinctBy { it.id }
+                    val freshGenreTv = takeFresh(genrePool)
+                    if (freshGenreTv.isNotEmpty()) {
+                        add(MediaSection("tv_genre_${genre.name}", "${genre.label} Series", freshGenreTv))
+                    }
+                }
+        }
+    }
+
+    private fun interleaveLists(first: List<MediaItem>, second: List<MediaItem>): List<MediaItem> {
+        val result = ArrayList<MediaItem>(first.size + second.size)
+        val maxLen = maxOf(first.size, second.size)
+        for (i in 0 until maxLen) {
+            if (i < first.size) result.add(first[i])
+            if (i < second.size) result.add(second[i])
+        }
+        return result
+    }
+}
+
+class GlobalFlixViewModel(
+    private val tmdbRepository: TmdbRepository,
+    private val catalogRepository: SupabaseCatalogRepository,
+    private val watchlistRepository: WatchlistRepository?,
+    private val currentUserId: String?,
+) : ViewModel() {
+
+    private val _selectedCategory = MutableStateFlow(NavCategory.HOME)
+    private val _selectedGenre = MutableStateFlow(StreamingGenre.ALL)
+    private val _searchQuery = MutableStateFlow("")
+    private val _guestWatchlistIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _catalogItems = MutableStateFlow(FallbackCatalog.items)
+    private val _liveTrending = MutableStateFlow<List<MediaItem>>(emptyList())
+    private val _liveTopMovies = MutableStateFlow<List<MediaItem>>(emptyList())
+    private val _livePopularMovies = MutableStateFlow<List<MediaItem>>(emptyList())
+    private val _liveNowPlayingMovies = MutableStateFlow<List<MediaItem>>(emptyList())
+    private val _livePopularTv = MutableStateFlow<List<MediaItem>>(emptyList())
+    private val _liveTopRatedTv = MutableStateFlow<List<MediaItem>>(emptyList())
+    private val _liveGenreMovies = MutableStateFlow<Map<StreamingGenre, List<MediaItem>>>(emptyMap())
+    private val _liveGenreTv = MutableStateFlow<Map<StreamingGenre, List<MediaItem>>>(emptyMap())
+    private val _liveSearchResults = MutableStateFlow<List<MediaItem>>(emptyList())
+    private val _isSearchingLive = MutableStateFlow(false)
+    private val _catalogSource = MutableStateFlow(CatalogDataSource.PREVIEW_FALLBACK)
+    private val _catalogNotice = MutableStateFlow<String?>(null)
+    private val _noticeDismissed = MutableStateFlow(false)
+    private val _isRefreshing = MutableStateFlow(false)
+    private val _isLoadingMore = MutableStateFlow(false)
+    private val _snackbarMessage = MutableStateFlow<String?>(null)
+
+    private var nextMoviePage = 4
+    private var nextTvPage = 3
+
+    private val _tvSeasonsCache = MutableStateFlow<Map<Long, List<SeasonInfo>>>(emptyMap())
+    val tvSeasonsCache: StateFlow<Map<Long, List<SeasonInfo>>> = _tvSeasonsCache.asStateFlow()
+
+    private var searchJob: Job? = null
+
+    private val cloudWatchlistState: StateFlow<WatchlistStreamState> =
+        if (!currentUserId.isNullOrBlank() && watchlistRepository != null) {
+            watchlistRepository.observeWatchlist(currentUserId)
+                .map<List<WatchlistItem>, WatchlistStreamState> { WatchlistStreamState.Synced(it) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    Log.w(TAG, "Error observing watchlist", rootError)
+                    emit(WatchlistStreamState.Error(rootError.message ?: "Failed to load watchlist"))
+                }
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                    initialValue = WatchlistStreamState.Loading,
+                )
+        } else {
+            MutableStateFlow<WatchlistStreamState>(WatchlistStreamState.Guest).asStateFlow()
+        }
+
+    val uiState: StateFlow<GlobalFlixUiState> = combine(
+        _catalogItems,
+        _selectedCategory,
+        _selectedGenre,
+        _searchQuery,
+        cloudWatchlistState,
+    ) { items, category, genre, query, cloudState ->
+        GlobalFlixUiState(
+            allMedia = items,
+            selectedCategory = category,
+            selectedGenre = genre,
+            searchQuery = query,
+            watchlistIds = if (cloudState is WatchlistStreamState.Synced) {
+                cloudState.items.map { it.mediaId }.toSet()
+            } else {
+                emptySet()
+            },
+            isSignedIn = !currentUserId.isNullOrBlank(),
+        )
+    }.combine(_guestWatchlistIds) { state, guestIds ->
+        if (state.isSignedIn) state else state.copy(watchlistIds = guestIds)
+    }.combine(_liveTrending) { state, trending ->
+        state.copy(liveTrending = trending)
+    }.combine(_liveTopMovies) { state, movies ->
+        state.copy(liveTopMovies = movies)
+    }.combine(_livePopularMovies) { state, popularMovies ->
+        state.copy(livePopularMovies = popularMovies)
+    }.combine(_liveNowPlayingMovies) { state, nowPlaying ->
+        state.copy(liveNowPlayingMovies = nowPlaying)
+    }.combine(_livePopularTv) { state, tv ->
+        state.copy(livePopularTv = tv)
+    }.combine(_liveTopRatedTv) { state, topTv ->
+        state.copy(liveTopRatedTv = topTv)
+    }.combine(_liveGenreMovies) { state, genreMovies ->
+        state.copy(liveGenreMovies = genreMovies)
+    }.combine(_liveGenreTv) { state, genreTv ->
+        state.copy(liveGenreTv = genreTv)
+    }.combine(_liveSearchResults) { state, searchResults ->
+        state.copy(liveSearchResults = searchResults)
+    }.combine(_isSearchingLive) { state, searching ->
+        state.copy(isSearchingLive = searching)
+    }.combine(_catalogSource) { state, source ->
+        state.copy(catalogSource = source)
+    }.combine(_catalogNotice) { state, notice ->
+        state.copy(catalogNotice = notice)
+    }.combine(_noticeDismissed) { state, dismissed ->
+        state.copy(noticeDismissed = dismissed)
+    }.combine(_isRefreshing) { state, refreshing ->
+        state.copy(isRefreshingCatalog = refreshing)
+    }.combine(_isLoadingMore) { state, loadingMore ->
+        state.copy(isLoadingMore = loadingMore)
+    }.combine(_snackbarMessage) { state, msg ->
+        state.copy(snackbarMessage = msg)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = GlobalFlixUiState(isSignedIn = !currentUserId.isNullOrBlank()),
+    )
+
+    init {
+        refreshCatalog()
+    }
+
+    fun refreshCatalog(isUserRetry: Boolean = false) {
+        if (_isRefreshing.value) return
+        viewModelScope.launch {
+            _isRefreshing.value = true
+            if (isUserRetry) {
+                _catalogNotice.value = "Retrying live TMDB connection…"
+            }
+            nextMoviePage = 4
+            nextTvPage = 3
+            when (val tmdbResult = tmdbRepository.fetchLiveCatalog()) {
+                is TmdbFetchResult.Success -> {
+                    val tmdbBundle = tmdbResult.bundle
+                    _liveTrending.value = tmdbBundle.trending
+                    _liveTopMovies.value = tmdbBundle.topRatedMovies
+                    _livePopularMovies.value = tmdbBundle.popularMovies
+                    _liveNowPlayingMovies.value = tmdbBundle.nowPlayingMovies
+                    _livePopularTv.value = tmdbBundle.popularTv
+                    _liveTopRatedTv.value = tmdbBundle.topRatedTv
+                    _liveGenreMovies.value = tmdbBundle.genreMovies
+                    _liveGenreTv.value = tmdbBundle.genreTv
+                    _catalogItems.value = tmdbBundle.mergedAll
+                    _catalogSource.value = CatalogDataSource.LIVE_SUPABASE
+                    _catalogNotice.value = null
+                    _noticeDismissed.value = false
+                    if (isUserRetry) {
+                        _snackbarMessage.value = "Connected to TMDB (${tmdbBundle.mergedAll.size} live titles)"
+                    }
+                }
+                is TmdbFetchResult.Failure -> {
+                    val result = catalogRepository.loadCatalog()
+                    _liveTrending.value = emptyList()
+                    _liveTopMovies.value = emptyList()
+                    _livePopularMovies.value = emptyList()
+                    _liveNowPlayingMovies.value = emptyList()
+                    _livePopularTv.value = emptyList()
+                    _liveTopRatedTv.value = emptyList()
+                    _liveGenreMovies.value = emptyMap()
+                    _liveGenreTv.value = emptyMap()
+                    _catalogItems.value = result.items.distinctBy { it.id }
+                    _catalogSource.value = result.source
+                    _catalogNotice.value =
+                        "Live TMDB unavailable (${tmdbResult.reason}) • Showing ${result.items.size} fallback titles"
+                    _noticeDismissed.value = false
+                    if (isUserRetry) {
+                        _snackbarMessage.value = "Retry failed: ${tmdbResult.reason.take(90)}"
+                    }
+                }
+            }
+            if (_selectedGenre.value != StreamingGenre.ALL &&
+                _selectedGenre.value !in uiState.value.availableGenres
+            ) {
+                _selectedGenre.value = StreamingGenre.ALL
+            }
+            _isRefreshing.value = false
+        }
+    }
+
+    fun loadMoreCatalog(type: MediaType? = null) {
+        if (_isLoadingMore.value || !tmdbRepository.isConfigured) return
+        viewModelScope.launch {
+            _isLoadingMore.value = true
+            val fetched = when (type) {
+                MediaType.MOVIE -> {
+                    val items = tmdbRepository.fetchCatalogPage(MediaType.MOVIE, nextMoviePage)
+                    if (items.isNotEmpty()) nextMoviePage++
+                    items
+                }
+                MediaType.TV -> {
+                    val items = tmdbRepository.fetchCatalogPage(MediaType.TV, nextTvPage)
+                    if (items.isNotEmpty()) nextTvPage++
+                    items
+                }
+                null -> {
+                    val movies = tmdbRepository.fetchCatalogPage(MediaType.MOVIE, nextMoviePage)
+                    val tv = tmdbRepository.fetchCatalogPage(MediaType.TV, nextTvPage)
+                    if (movies.isNotEmpty()) nextMoviePage++
+                    if (tv.isNotEmpty()) nextTvPage++
+                    movies + tv
+                }
+            }
+            if (fetched.isNotEmpty()) {
+                _catalogItems.update { current ->
+                    val map = current.associateBy { it.id }.toMutableMap()
+                    fetched.forEach { map.putIfAbsent(it.id, it) }
+                    map.values.toList()
+                }
+            }
+            _isLoadingMore.value = false
+        }
+    }
+
+    fun selectCategory(category: NavCategory) {
+        _selectedCategory.value = category
+        _selectedGenre.value = StreamingGenre.ALL
+    }
+
+    fun selectGenre(genre: StreamingGenre) {
+        _selectedGenre.value = genre
+    }
+
+    fun updateSearchQuery(query: String) {
+        _searchQuery.value = query
+        searchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty() || !tmdbRepository.isConfigured) {
+            _liveSearchResults.value = emptyList()
+            _isSearchingLive.value = false
+            return
+        }
+        searchJob = viewModelScope.launch {
+            _isSearchingLive.value = true
+            delay(300)
+            val results = tmdbRepository.searchMedia(trimmed)
+            _liveSearchResults.value = results
+            if (results.isNotEmpty()) {
+                _catalogItems.update { current ->
+                    val map = current.associateBy { it.id }.toMutableMap()
+                    results.forEach { map.putIfAbsent(it.id, it) }
+                    map.values.toList()
+                }
+            }
+            _isSearchingLive.value = false
+        }
+    }
+
+    fun loadTvSeasonsIfNeeded(media: MediaItem) {
+        if (media.type != MediaType.TV || !tmdbRepository.isConfigured) return
+        if (_tvSeasonsCache.value.containsKey(media.tmdbId)) return
+        viewModelScope.launch {
+            val seasons = tmdbRepository.fetchTvSeasons(media.tmdbId)
+            if (seasons.isNotEmpty()) {
+                _tvSeasonsCache.update { it + (media.tmdbId to seasons) }
+            }
+        }
+    }
+
+    fun loadSeasonEpisodes(tmdbId: Long, seasonNumber: Int) {
+        if (!tmdbRepository.isConfigured) return
+        val existingSeasons = _tvSeasonsCache.value[tmdbId].orEmpty()
+        val target = existingSeasons.firstOrNull { it.seasonNumber == seasonNumber }
+        if (target != null && target.episodeTitles.isNotEmpty()) return
+        viewModelScope.launch {
+            val titles = tmdbRepository.fetchSeasonEpisodes(tmdbId, seasonNumber)
+            if (titles.isNotEmpty()) {
+                _tvSeasonsCache.update { cache ->
+                    val updated = cache[tmdbId].orEmpty().map { season ->
+                        if (season.seasonNumber == seasonNumber) {
+                            season.copy(
+                                episodeCount = maxOf(season.episodeCount, titles.size),
+                                episodeTitles = titles,
+                            )
+                        } else {
+                            season
+                        }
+                    }
+                    cache + (tmdbId to updated)
+                }
+            }
+        }
+    }
+
+    fun dismissNotice() {
+        _noticeDismissed.value = true
+    }
+
+    fun clearSnackbar() {
+        _snackbarMessage.value = null
+    }
+
+    fun toggleWatchlist(media: MediaItem) {
+        val currentlySaved = uiState.value.watchlistIds.contains(media.id)
+        val uid = currentUserId
+        if (uid.isNullOrBlank() || watchlistRepository == null) {
+            _guestWatchlistIds.update { ids ->
+                if (currentlySaved) ids - media.id else ids + media.id
+            }
+            _snackbarMessage.value = if (currentlySaved) {
+                "Removed \"${media.title}\" from preview watchlist"
+            } else {
+                "Added \"${media.title}\" • Sign in with Google to sync"
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            val result = watchlistRepository.toggleWatchlist(uid, media, currentlySaved)
+            result.onSuccess { added ->
+                catalogRepository.syncWatchlistEntryToSupabase(uid, media.id, remove = !added)
+                _snackbarMessage.value = if (added) {
+                    "Added \"${media.title}\" to My Watchlist"
+                } else {
+                    "Removed \"${media.title}\" from My Watchlist"
+                }
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Could not update watchlist"
+            }
+        }
+    }
+
+    fun findMediaById(mediaId: String): MediaItem? {
+        return uiState.value.allMedia.firstOrNull { it.id == mediaId }
+            ?: uiState.value.liveSearchResults.firstOrNull { it.id == mediaId }
+            ?: FallbackCatalog.items.firstOrNull { it.id == mediaId }
+    }
+
+    private companion object {
+        const val TAG = "GlobalFlixVM"
+        const val STOP_TIMEOUT_MILLIS = 5000L
+    }
+}

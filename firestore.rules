@@ -1,0 +1,87 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidWatchlistItem(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.userId.size() <= 128 &&
+             data.mediaId is string &&
+             data.mediaId.size() >= 1 &&
+             data.mediaId.size() <= 128 &&
+             data.tmdbId is int &&
+             data.tmdbId >= 0 &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 200 &&
+             data.mediaType in ['movie', 'tv'] &&
+             data.posterUrl is string &&
+             data.posterUrl.size() <= 1000 &&
+             data.rating is number &&
+             data.rating >= 0 &&
+             data.rating <= 10 &&
+             data.releaseYear is int &&
+             data.releaseYear >= 1900 &&
+             data.releaseYear <= 2100 &&
+             data.genre is string &&
+             data.genre.size() <= 120 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/watchlist/{mediaId} {
+      allow list: if isSignedIn() && request.auth.uid == userId;
+      allow get: if isSignedIn() && request.auth.uid == userId && isValidId(mediaId);
+
+      allow create: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(mediaId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().mediaId == mediaId &&
+                       incoming().keys().hasAll([
+                         'userId', 'mediaId', 'tmdbId', 'title', 'mediaType',
+                         'posterUrl', 'rating', 'releaseYear', 'genre', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'mediaId', 'tmdbId', 'title', 'mediaType',
+                         'posterUrl', 'rating', 'releaseYear', 'genre', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidWatchlistItem(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidWatchlistItem(incoming()) &&
+                       request.auth.uid == userId &&
+                       isValidId(mediaId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().mediaId == existing().mediaId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'posterUrl', 'rating', 'releaseYear', 'genre', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(mediaId);
+    }
+  }
+}

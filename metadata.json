@@ -1,0 +1,6 @@
+{
+  "name": "GlobalFlix HD",
+  "description": "Cinematic movie and TV streaming app with multi-server playback, popup protection, Supabase catalog, and Google Sign-In.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
