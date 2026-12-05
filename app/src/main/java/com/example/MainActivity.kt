@@ -158,6 +158,7 @@ fun GlobalFlixApp() {
                 if (media != null) {
                     LaunchedEffect(media.id) {
                         viewModel.loadTvSeasonsIfNeeded(media)
+                        viewModel.recordWatched(media)
                     }
                     val resolvedSeasons = tvSeasonsCache[media.tmdbId] ?: media.seasons
                     val resolvedMedia = remember(media, resolvedSeasons) {

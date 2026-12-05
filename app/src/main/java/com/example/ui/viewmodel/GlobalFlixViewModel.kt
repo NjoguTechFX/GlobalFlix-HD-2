@@ -76,6 +76,7 @@ data class GlobalFlixUiState(
     val isLoadingMore: Boolean = false,
     val exhaustedSections: Set<String> = emptySet(),
     val snackbarMessage: String? = null,
+    val watchedItems: List<MediaItem> = emptyList(),
     val isSignedIn: Boolean = false,
 ) {
     val allMovies: List<MediaItem>
@@ -234,7 +235,13 @@ data class GlobalFlixUiState(
         }
 
         return buildList {
-            val topTen = trendingItems.distinctBy { it.id }.take(10)
+            if (watchedItems.isNotEmpty()) {
+                val watchedRow = watchedItems.distinctBy { it.id }
+                watchedRow.forEach { usedIds.add(it.id) }
+                add(MediaSection("home_continue_watching", "Continue Watching", watchedRow))
+            }
+
+            val topTen = trendingItems.distinctBy { it.id }.filter { it.id !in usedIds }.take(10)
             if (topTen.isNotEmpty()) {
                 topTen.forEach { usedIds.add(it.id) }
                 add(MediaSection("home_top_10", "Top 10 Today", topTen, isTopTen = true, canLoadMore = false))
@@ -428,6 +435,7 @@ class GlobalFlixViewModel(
     private val _selectedGenre = MutableStateFlow(StreamingGenre.ALL)
     private val _searchQuery = MutableStateFlow("")
     private val _guestWatchlistIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _watchedItems = MutableStateFlow<List<MediaItem>>(emptyList())
     private val _catalogItems = MutableStateFlow(FallbackCatalog.items)
     private val _liveTrending = MutableStateFlow<List<MediaItem>>(emptyList())
     private val _liveTopMovies = MutableStateFlow<List<MediaItem>>(emptyList())
@@ -486,15 +494,19 @@ class GlobalFlixViewModel(
     val uiState: StateFlow<GlobalFlixUiState> = combine(
         _catalogItems,
         _selectedCategory,
-        _selectedGenre,
-        _searchQuery,
-        cloudWatchlistState,
-    ) { items, category, genre, query, cloudState ->
+    ) { items, category ->
+        Pair(items, category)
+    }.combine(_selectedGenre) { (items, category), genre ->
+        Triple(items, category, genre)
+    }.combine(_searchQuery) { (items, category, genre), query ->
+        class Quad(val items: List<MediaItem>, val category: NavCategory, val genre: StreamingGenre, val query: String)
+        Quad(items, category, genre, query)
+    }.combine(cloudWatchlistState) { quad, cloudState ->
         GlobalFlixUiState(
-            allMedia = items,
-            selectedCategory = category,
-            selectedGenre = genre,
-            searchQuery = query,
+            allMedia = quad.items,
+            selectedCategory = quad.category,
+            selectedGenre = quad.genre,
+            searchQuery = quad.query,
             watchlistIds = if (cloudState is WatchlistStreamState.Synced) {
                 cloudState.items.map { it.mediaId }.toSet()
             } else {
@@ -502,6 +514,8 @@ class GlobalFlixViewModel(
             },
             isSignedIn = !currentUserId.isNullOrBlank(),
         )
+    }.combine(_watchedItems) { state, watched ->
+        state.copy(watchedItems = watched)
     }.combine(_guestWatchlistIds) { state, guestIds ->
         if (state.isSignedIn) state else state.copy(watchlistIds = guestIds)
     }.combine(_liveTrending) { state, trending ->
@@ -546,11 +560,56 @@ class GlobalFlixViewModel(
 
     init {
         viewModelScope.launch {
+            if (!currentUserId.isNullOrBlank() && watchlistRepository != null) {
+                runCatching {
+                    val db = com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                    db.collection("users").document(currentUserId).collection("watched")
+                        .addSnapshotListener { snapshot, _ ->
+                            if (snapshot != null) {
+                                val items = snapshot.documents.mapNotNull { doc ->
+                                    val id = doc.getString("mediaId") ?: return@mapNotNull null
+                                    val title = doc.getString("title") ?: "Untitled"
+                                    val typeStr = doc.getString("mediaType") ?: "movie"
+                                    val posterUrl = doc.getString("posterUrl") ?: ""
+                                    val rating = doc.getDouble("rating") ?: 0.0
+                                    val releaseYear = doc.getLong("releaseYear")?.toInt() ?: 2024
+                                    val genre = doc.getString("genre") ?: "Drama"
+                                    val tmdbId = doc.getLong("tmdbId") ?: 0L
+                                    MediaItem(
+                                        id = id,
+                                        tmdbId = tmdbId,
+                                        title = title,
+                                        type = if (typeStr == "tv") MediaType.TV else MediaType.MOVIE,
+                                        posterUrl = posterUrl,
+                                        backdropUrl = posterUrl,
+                                        rating = rating,
+                                        releaseYear = releaseYear,
+                                        genre = genre,
+                                        description = title,
+                                    )
+                                }
+                                _watchedItems.value = items
+                            }
+                        }
+                }
+            }
             val cached = catalogCacheStore?.load()
             if (cached != null) {
                 applyLiveBundle(cached, preserveGenreMaps = false)
             }
             refreshCatalog(isUserRetry = false, hasCachedPreview = cached != null)
+        }
+    }
+
+    fun recordWatched(media: MediaItem) {
+        val uid = currentUserId
+        if (!uid.isNullOrBlank() && watchlistRepository != null) {
+            viewModelScope.launch {
+                watchlistRepository.recordWatchedMovie(uid, media)
+            }
+        }
+        _watchedItems.update { current ->
+            (listOf(media) + current.filter { it.id != media.id }).take(20)
         }
     }
 

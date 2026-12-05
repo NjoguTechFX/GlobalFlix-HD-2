@@ -110,4 +110,38 @@ class WatchlistRepository(
             Result.failure(e)
         }
     }
+
+    suspend fun recordWatchedMovie(userId: String, media: MediaItem): Result<Unit> {
+        val mediaId = media.id.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(128)
+        val docPath = "users/$userId/watched/$mediaId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user changed; refusing cross-user write." }
+            val docRef = db.collection("users")
+                .document(uid)
+                .collection("watched")
+                .document(mediaId)
+
+            val safeTitle = media.title.trim().take(200).ifBlank { "Untitled" }
+            val payload = mapOf(
+                "userId" to uid,
+                "mediaId" to mediaId,
+                "tmdbId" to media.tmdbId.coerceAtLeast(0L),
+                "title" to safeTitle,
+                "mediaType" to media.type.apiValue,
+                "posterUrl" to media.posterUrl.take(1000),
+                "rating" to media.rating.coerceIn(0.0, 10.0),
+                "releaseYear" to media.releaseYear.coerceIn(1900, 2100).toLong(),
+                "genre" to media.genre.take(120),
+                "watchedAt" to FieldValue.serverTimestamp(),
+            )
+            docRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
 }
