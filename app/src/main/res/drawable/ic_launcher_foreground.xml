@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/cinema_app_icon_1796389227137"
+        android:drawable="@drawable/ic_brand_emblem"
         android:gravity="center" />
 </layer-list>

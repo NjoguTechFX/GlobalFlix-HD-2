@@ -58,6 +58,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -99,16 +101,21 @@ fun HomeScreen(
     onWatchMedia: (MediaItem) -> Unit,
     onToggleWatchlist: (MediaItem) -> Unit,
     onLoadMore: (MediaType?) -> Unit,
+    onLoadMoreSection: (String) -> Unit = {},
     onRetryCatalog: () -> Unit,
     onDismissNotice: () -> Unit,
     onClearSnackbar: () -> Unit,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
-    var focusedSection by remember { mutableStateOf<MediaSection?>(null) }
+    var focusedSectionId by remember { mutableStateOf<String?>(null) }
     var isGridView by remember { mutableStateOf(false) }
 
+    val focusedSection = remember(focusedSectionId, uiState.browseSections) {
+        focusedSectionId?.let { id -> uiState.browseSections.firstOrNull { it.id == id } }
+    }
+
     LaunchedEffect(uiState.selectedCategory, uiState.selectedGenre) {
-        focusedSection = null
+        focusedSectionId = null
     }
 
     LaunchedEffect(uiState.snackbarMessage) {
@@ -122,7 +129,7 @@ fun HomeScreen(
     val isSearching = uiState.searchQuery.isNotBlank()
     BackHandler(enabled = !isSearching && (focusedSection != null || isGridView)) {
         if (focusedSection != null) {
-            focusedSection = null
+            focusedSectionId = null
         } else {
             isGridView = false
         }
@@ -144,7 +151,7 @@ fun HomeScreen(
                 watchlistCount = uiState.watchlistIds.size,
                 currentUser = currentUser,
                 onSelectCategory = { category ->
-                    focusedSection = null
+                    focusedSectionId = null
                     onSelectCategory(category)
                 },
                 onSearchQueryChange = onSearchQueryChange,
@@ -185,7 +192,7 @@ fun HomeScreen(
                         )
                     } else {
                         MediaGridView(
-                            headerTitle = "Search Results (${results.size})",
+                            headerTitle = "Search Results",
                             items = results,
                             columns = gridColumns,
                             watchlistIds = uiState.watchlistIds,
@@ -221,7 +228,7 @@ fun HomeScreen(
                         )
                     } else {
                         MediaGridView(
-                            headerTitle = "My Watchlist (${myList.size})",
+                            headerTitle = "My Watchlist",
                             items = myList,
                             columns = gridColumns,
                             watchlistIds = uiState.watchlistIds,
@@ -232,13 +239,19 @@ fun HomeScreen(
                 }
 
                 focusedSection != null -> {
-                    val section = focusedSection!!
+                    val section = focusedSection
                     MediaGridView(
-                        headerTitle = "${section.title} (${section.items.size})",
+                        headerTitle = section.title,
                         items = section.items,
                         columns = gridColumns,
                         watchlistIds = uiState.watchlistIds,
-                        onBack = { focusedSection = null },
+                        onBack = { focusedSectionId = null },
+                        isLoadingMore = uiState.isLoadingMore,
+                        onLoadMore = if (section.canLoadMore && section.id !in uiState.exhaustedSections) {
+                            { onLoadMoreSection(section.id) }
+                        } else {
+                            null
+                        },
                         onWatchMedia = onWatchMedia,
                         onToggleWatchlist = onToggleWatchlist,
                     )
@@ -256,7 +269,6 @@ fun HomeScreen(
                             availableGenres = uiState.availableGenres,
                             selectedGenre = uiState.selectedGenre,
                             selectedCategory = uiState.selectedCategory,
-                            totalFilteredCount = uiState.activeGenreItems.size,
                             isGridView = isGridView,
                             onSelectGenre = onSelectGenre,
                             onToggleGridView = { isGridView = !isGridView },
@@ -326,7 +338,7 @@ fun HomeScreen(
                                 )
                             } else {
                                 MediaGridView(
-                                    headerTitle = "$genrePrefix $categoryWord (${gridItems.size})",
+                                    headerTitle = "$genrePrefix $categoryWord",
                                     items = gridItems,
                                     columns = gridColumns,
                                     watchlistIds = uiState.watchlistIds,
@@ -381,8 +393,8 @@ fun HomeScreen(
                                                 items = section.items,
                                                 watchlistIds = uiState.watchlistIds,
                                                 isTopTen = section.isTopTen,
-                                                onSeeAll = if (!section.isTopTen && section.items.size > 4) {
-                                                    { focusedSection = section }
+                                                onSeeAll = if (!section.isTopTen && section.items.isNotEmpty()) {
+                                                    { focusedSectionId = section.id }
                                                 } else {
                                                     null
                                                 },
@@ -429,7 +441,7 @@ fun HomeScreen(
                                                         color = PureWhite,
                                                     )
                                                     Text(
-                                                        text = "${uiState.activeGenreItems.size} titles ready to stream",
+                                                        text = "Browse the full streaming library in HD & 4K",
                                                         style = MaterialTheme.typography.bodyMedium,
                                                         color = MutedSilver,
                                                     )
@@ -552,7 +564,6 @@ private fun GenreFilterBar(
     availableGenres: List<StreamingGenre>,
     selectedGenre: StreamingGenre,
     selectedCategory: NavCategory,
-    totalFilteredCount: Int,
     isGridView: Boolean,
     onSelectGenre: (StreamingGenre) -> Unit,
     onToggleGridView: () -> Unit,
@@ -570,9 +581,9 @@ private fun GenreFilterBar(
                 "Rows View"
             } else {
                 when (selectedCategory) {
-                    NavCategory.MOVIES -> "All Movies ($totalFilteredCount)"
-                    NavCategory.TV_SHOWS -> "All Shows ($totalFilteredCount)"
-                    else -> "All Grid ($totalFilteredCount)"
+                    NavCategory.MOVIES -> "All Movies"
+                    NavCategory.TV_SHOWS -> "All Shows"
+                    else -> "Browse All"
                 }
             }
             Surface(
@@ -649,6 +660,20 @@ private fun MediaGridView(
 
     LaunchedEffect(headerTitle) {
         gridState.scrollToItem(0)
+    }
+
+    LaunchedEffect(gridState, uniqueItems.size, onLoadMore, isLoadingMore) {
+        if (onLoadMore == null) return@LaunchedEffect
+        snapshotFlow {
+            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible >= (uniqueItems.size - 6).coerceAtLeast(0)
+        }
+            .distinctUntilChanged()
+            .collect { nearEnd ->
+                if (nearEnd && !isLoadingMore) {
+                    onLoadMore()
+                }
+            }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {

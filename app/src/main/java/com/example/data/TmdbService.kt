@@ -169,8 +169,8 @@ class TmdbRepository {
         }
 
         val dispatcher = Dispatcher().apply {
-            maxRequests = 32
-            maxRequestsPerHost = 12
+            maxRequests = 48
+            maxRequestsPerHost = 16
         }
 
         val client = OkHttpClient.Builder()
@@ -273,51 +273,50 @@ class TmdbRepository {
                 val trendingP2 = async { safePaged("/trending/all/week", page = 2) }
                 val topMoviesP2 = async { safePaged("/movie/top_rated", page = 2) }
                 val topMoviesP3 = async { safePaged("/movie/top_rated", page = 3) }
+                val topMoviesP4 = async { safePaged("/movie/top_rated", page = 4) }
                 val popularMoviesP2 = async { safePaged("/movie/popular", page = 2) }
                 val popularMoviesP3 = async { safePaged("/movie/popular", page = 3) }
+                val popularMoviesP4 = async { safePaged("/movie/popular", page = 4) }
+                val nowPlayingP2 = async { safePaged("/movie/now_playing", page = 2) }
+                val nowPlayingP3 = async { safePaged("/movie/now_playing", page = 3) }
+                val nowPlayingP4 = async { safePaged("/movie/now_playing", page = 4) }
                 val popularTvP2 = async { safePaged("/tv/popular", page = 2) }
                 val popularTvP3 = async { safePaged("/tv/popular", page = 3) }
+                val popularTvP4 = async { safePaged("/tv/popular", page = 4) }
+                val topTvP2 = async { safePaged("/tv/top_rated", page = 2) }
+                val topTvP3 = async { safePaged("/tv/top_rated", page = 3) }
+                val topTvP4 = async { safePaged("/tv/top_rated", page = 4) }
 
-                val movieGenreSpecs = listOf(
-                    StreamingGenre.ACTION to "28",
-                    StreamingGenre.SCI_FI to "878",
-                    StreamingGenre.THRILLER to "53",
-                    StreamingGenre.DRAMA to "18",
-                    StreamingGenre.COMEDY to "35",
-                    StreamingGenre.HORROR to "27",
-                    StreamingGenre.ANIMATION to "16",
-                    StreamingGenre.ROMANCE to "10749",
-                    StreamingGenre.DOCUMENTARY to "99",
-                )
-                val movieGenreDeferreds = movieGenreSpecs.map { (genre, genreId) ->
-                    genre to async {
-                        runCatching { api.discoverByGenre("/discover/movie", withGenres = genreId) }.getOrNull()
-                    }
+                val movieGenreDeferreds = MOVIE_GENRE_IDS.entries.map { (genre, genreId) ->
+                    genre to listOf(
+                        async { runCatching { api.discoverByGenre("/discover/movie", withGenres = genreId, page = 1) }.getOrNull() },
+                        async { runCatching { api.discoverByGenre("/discover/movie", withGenres = genreId, page = 2) }.getOrNull() },
+                    )
                 }
 
-                val tvGenreSpecs = listOf(
-                    StreamingGenre.ACTION to "10759",
-                    StreamingGenre.SCI_FI to "10765",
-                    StreamingGenre.THRILLER to "80",
-                    StreamingGenre.DRAMA to "18",
-                    StreamingGenre.COMEDY to "35",
-                    StreamingGenre.HORROR to "9648",
-                    StreamingGenre.ANIMATION to "16",
-                    StreamingGenre.DOCUMENTARY to "99",
-                )
-                val tvGenreDeferreds = tvGenreSpecs.map { (genre, genreId) ->
-                    genre to async {
-                        runCatching { api.discoverByGenre("/discover/tv", withGenres = genreId) }.getOrNull()
-                    }
+                val tvGenreDeferreds = TV_GENRE_IDS.entries.map { (genre, genreId) ->
+                    genre to listOf(
+                        async { runCatching { api.discoverByGenre("/discover/tv", withGenres = genreId, page = 1) }.getOrNull() },
+                        async { runCatching { api.discoverByGenre("/discover/tv", withGenres = genreId, page = 2) }.getOrNull() },
+                    )
                 }
 
                 val t2 = trendingP2.await()
                 val m2 = topMoviesP2.await()
                 val m3 = topMoviesP3.await()
+                val m4 = topMoviesP4.await()
                 val pm2 = popularMoviesP2.await()
                 val pm3 = popularMoviesP3.await()
+                val pm4 = popularMoviesP4.await()
+                val np2 = nowPlayingP2.await()
+                val np3 = nowPlayingP3.await()
+                val np4 = nowPlayingP4.await()
                 val tv2 = popularTvP2.await()
                 val tv3 = popularTvP3.await()
+                val tv4 = popularTvP4.await()
+                val ttv2 = topTvP2.await()
+                val ttv3 = topTvP3.await()
+                val ttv4 = topTvP4.await()
 
                 val trendingRaw = listOfNotNull(t1.first, t2.first)
                     .flatMap { it.results.orEmpty() }
@@ -333,37 +332,40 @@ class TmdbRepository {
                     )
                 }
 
-                val topMovies = listOfNotNull(m1.first, m2.first, m3.first)
+                val topMovies = listOfNotNull(m1.first, m2.first, m3.first, m4.first)
                     .flatMap { it.results.orEmpty() }
                     .filter { isPlayableRelease(it) }
                     .distinctBy { it.id }
                     .map { it.toDomain(forcedType = MediaType.MOVIE) }
 
-                val popularMovies = listOfNotNull(pm1.first, pm2.first, pm3.first)
+                val popularMovies = listOfNotNull(pm1.first, pm2.first, pm3.first, pm4.first)
                     .flatMap { it.results.orEmpty() }
                     .filter { isPlayableRelease(it) }
                     .distinctBy { it.id }
                     .map { it.toDomain(forcedType = MediaType.MOVIE) }
 
-                val nowPlayingMovies = (np1.first?.results.orEmpty())
+                val nowPlayingMovies = listOfNotNull(np1.first, np2.first, np3.first, np4.first)
+                    .flatMap { it.results.orEmpty() }
                     .filter { isPlayableRelease(it) }
                     .distinctBy { it.id }
                     .map { it.toDomain(forcedType = MediaType.MOVIE, isTrending = true) }
 
-                val popularTv = listOfNotNull(tv1.first, tv2.first, tv3.first)
+                val popularTv = listOfNotNull(tv1.first, tv2.first, tv3.first, tv4.first)
                     .flatMap { it.results.orEmpty() }
                     .filter { isPlayableRelease(it) }
                     .distinctBy { it.id }
                     .map { it.toDomain(forcedType = MediaType.TV) }
 
-                val topRatedTv = (ttv1.first?.results.orEmpty())
+                val topRatedTv = listOfNotNull(ttv1.first, ttv2.first, ttv3.first, ttv4.first)
+                    .flatMap { it.results.orEmpty() }
                     .filter { isPlayableRelease(it) }
                     .distinctBy { it.id }
                     .map { it.toDomain(forcedType = MediaType.TV) }
 
                 val genreMoviesMap = linkedMapOf<StreamingGenre, List<MediaItem>>()
-                movieGenreDeferreds.forEach { (genre, deferred) ->
-                    val list = deferred.await()?.results.orEmpty()
+                movieGenreDeferreds.forEach { (genre, deferredPages) ->
+                    val list = deferredPages
+                        .flatMap { it.await()?.results.orEmpty() }
                         .filter { isPlayableRelease(it) }
                         .distinctBy { it.id }
                         .map { it.toDomain(forcedType = MediaType.MOVIE) }
@@ -373,8 +375,9 @@ class TmdbRepository {
                 }
 
                 val genreTvMap = linkedMapOf<StreamingGenre, List<MediaItem>>()
-                tvGenreDeferreds.forEach { (genre, deferred) ->
-                    val list = deferred.await()?.results.orEmpty()
+                tvGenreDeferreds.forEach { (genre, deferredPages) ->
+                    val list = deferredPages
+                        .flatMap { it.await()?.results.orEmpty() }
                         .filter { isPlayableRelease(it) }
                         .distinctBy { it.id }
                         .map { it.toDomain(forcedType = MediaType.TV) }
@@ -440,18 +443,80 @@ class TmdbRepository {
         val results = primary?.results?.takeIf { it.isNotEmpty() }
             ?: runCatching { api.getPaged(endpoint = fallbackEndpoint, page = page) }.getOrNull()?.results
             ?: emptyList()
-        results.map { it.toDomain(forcedType = type) }
+        results
+            .filter { isPlayableRelease(it) }
+            .map { it.toDomain(forcedType = type) }
+    }
+
+    suspend fun fetchEndpointPage(
+        endpoint: String,
+        type: MediaType,
+        page: Int,
+        isTrending: Boolean = false,
+    ): List<MediaItem> = withContext(Dispatchers.IO) {
+        if (!isConfigured || page < 1) return@withContext emptyList()
+        val res = runCatching { api.getPaged(endpoint = endpoint, page = page) }.getOrNull()
+        res?.results.orEmpty()
+            .filter { isPlayableRelease(it) }
+            .distinctBy { it.id }
+            .map { it.toDomain(forcedType = type, isTrending = isTrending) }
+    }
+
+    suspend fun fetchGenrePage(
+        genre: StreamingGenre,
+        type: MediaType?,
+        page: Int,
+    ): List<MediaItem> = withContext(Dispatchers.IO) {
+        if (!isConfigured || page < 1 || genre == StreamingGenre.ALL) return@withContext emptyList()
+        supervisorScope {
+            val movieDeferred = if (type == null || type == MediaType.MOVIE) {
+                MOVIE_GENRE_IDS[genre]?.let { genreId ->
+                    async {
+                        runCatching { api.discoverByGenre("/discover/movie", withGenres = genreId, page = page) }
+                            .getOrNull()?.results.orEmpty()
+                            .filter { isPlayableRelease(it) }
+                            .distinctBy { it.id }
+                            .map { it.toDomain(forcedType = MediaType.MOVIE) }
+                    }
+                }
+            } else {
+                null
+            }
+            val tvDeferred = if (type == null || type == MediaType.TV) {
+                TV_GENRE_IDS[genre]?.let { genreId ->
+                    async {
+                        runCatching { api.discoverByGenre("/discover/tv", withGenres = genreId, page = page) }
+                            .getOrNull()?.results.orEmpty()
+                            .filter { isPlayableRelease(it) }
+                            .distinctBy { it.id }
+                            .map { it.toDomain(forcedType = MediaType.TV) }
+                    }
+                }
+            } else {
+                null
+            }
+            val movies = movieDeferred?.await().orEmpty()
+            val tv = tvDeferred?.await().orEmpty()
+            (movies + tv).distinctBy { it.id }
+        }
     }
 
     suspend fun searchMedia(query: String): List<MediaItem> = withContext(Dispatchers.IO) {
         if (!isConfigured || query.isBlank()) return@withContext emptyList()
         try {
-            api.searchMulti(query = query.trim()).results.orEmpty()
-                .filter { it.mediaType == "movie" || it.mediaType == "tv" }
-                .map { item ->
-                    val type = if (item.mediaType == "tv") MediaType.TV else MediaType.MOVIE
-                    item.toDomain(forcedType = type)
+            val q = query.trim()
+            supervisorScope {
+                val pages = (1..5).map { page ->
+                    async { runCatching { api.searchMulti(query = q, page = page) }.getOrNull()?.results.orEmpty() }
                 }
+                pages.flatMap { it.await() }
+                    .filter { it.mediaType == "movie" || it.mediaType == "tv" }
+                    .distinctBy { "${it.mediaType}-${it.id}" }
+                    .map { item ->
+                        val type = if (item.mediaType == "tv") MediaType.TV else MediaType.MOVIE
+                        item.toDomain(forcedType = type)
+                    }
+            }
         } catch (e: Exception) {
             Log.w(TAG, "TMDB proxy search failed: ${e.message}")
             emptyList()
@@ -581,6 +646,29 @@ class TmdbRepository {
             }
             return "${parsed.scheme}://${parsed.host}$portSuffix"
         }
+
+        val MOVIE_GENRE_IDS = mapOf(
+            StreamingGenre.ACTION to "28",
+            StreamingGenre.SCI_FI to "878",
+            StreamingGenre.THRILLER to "53",
+            StreamingGenre.DRAMA to "18",
+            StreamingGenre.COMEDY to "35",
+            StreamingGenre.HORROR to "27",
+            StreamingGenre.ANIMATION to "16",
+            StreamingGenre.ROMANCE to "10749",
+            StreamingGenre.DOCUMENTARY to "99",
+        )
+
+        val TV_GENRE_IDS = mapOf(
+            StreamingGenre.ACTION to "10759",
+            StreamingGenre.SCI_FI to "10765",
+            StreamingGenre.THRILLER to "80",
+            StreamingGenre.DRAMA to "18",
+            StreamingGenre.COMEDY to "35",
+            StreamingGenre.HORROR to "9648",
+            StreamingGenre.ANIMATION to "16",
+            StreamingGenre.DOCUMENTARY to "99",
+        )
 
         val TMDB_GENRES = mapOf(
             28 to "Action",

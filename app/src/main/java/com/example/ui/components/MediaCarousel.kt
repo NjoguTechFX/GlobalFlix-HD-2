@@ -118,7 +118,7 @@ fun MediaCarousel(
                         .padding(horizontal = 6.dp, vertical = 4.dp),
                 ) {
                     Text(
-                        text = "See All (${items.size})",
+                        text = "See All",
                         style = MaterialTheme.typography.labelMedium,
                         color = YellowGold,
                     )
@@ -129,12 +129,6 @@ fun MediaCarousel(
                         modifier = Modifier.size(16.dp),
                     )
                 }
-            } else {
-                Text(
-                    text = "${items.size} titles",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MutedSilver,
-                )
             }
         }
 

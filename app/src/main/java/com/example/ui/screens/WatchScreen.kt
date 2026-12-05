@@ -10,11 +10,13 @@ import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.os.Message
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -22,6 +24,11 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -701,6 +708,7 @@ private fun EmbedPlayerContainer(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val lifecycleOwner = LocalLifecycleOwner.current
     val allowedHost = remember(embedUrl) {
         Uri.parse(embedUrl).host?.lowercase().orEmpty()
     }
@@ -709,24 +717,42 @@ private fun EmbedPlayerContainer(
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
     var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            val current = webViewRef ?: return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> runCatching { current.onPause() }
+                Lifecycle.Event.ON_RESUME -> runCatching { current.onResume() }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     LaunchedEffect(embedUrl, pageFinished) {
         if (!pageFinished) return@LaunchedEffect
         val probeDelays = listOf(2200L, 3000L, 3500L)
         for (waitMs in probeDelays) {
             delay(waitMs)
             val view = webViewRef ?: break
+            if (!view.isAttachedToWindow) break
             var decided = false
-            view.evaluateJavascript(SOURCE_AVAILABILITY_PROBE_JS) { rawResult ->
-                val result = rawResult?.trim('"').orEmpty()
-                when {
-                    result == "READY" -> {
-                        onServerStatusDetected(ServerAvailability.READY, null)
-                        decided = true
-                    }
-                    result.startsWith("NOT_FOUND:") -> {
-                        val detail = result.removePrefix("NOT_FOUND:")
-                        onServerStatusDetected(ServerAvailability.NOT_FOUND, detail)
-                        decided = true
+            runCatching {
+                view.evaluateJavascript(SOURCE_AVAILABILITY_PROBE_JS) { rawResult ->
+                    val result = rawResult?.trim('"').orEmpty()
+                    when {
+                        result == "READY" -> {
+                            onServerStatusDetected(ServerAvailability.READY, null)
+                            decided = true
+                        }
+                        result.startsWith("NOT_FOUND:") -> {
+                            val detail = result.removePrefix("NOT_FOUND:")
+                            onServerStatusDetected(ServerAvailability.NOT_FOUND, detail)
+                            decided = true
+                        }
                     }
                 }
             }
@@ -740,8 +766,6 @@ private fun EmbedPlayerContainer(
             runCatching { customFullscreenCallback?.onCustomViewHidden() }
             customFullscreenView = null
             customFullscreenCallback = null
-            webViewRef?.stopLoading()
-            webViewRef?.destroy()
             webViewRef = null
         }
     }
@@ -775,6 +799,9 @@ private fun EmbedPlayerContainer(
                         }
                         holder
                     },
+                    onRelease = { holder ->
+                        holder.removeAllViews()
+                    },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -793,15 +820,27 @@ private fun EmbedPlayerContainer(
                     )
                     setBackgroundColor(PitchBlack.toArgb())
                     setLayerType(View.LAYER_TYPE_NONE, null)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                    }
                     val webView = this
                     CookieManager.getInstance().apply {
                         setAcceptCookie(true)
                         setAcceptThirdPartyCookies(webView, true)
                     }
+                    if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                        runCatching {
+                            WebViewCompat.addDocumentStartJavaScript(
+                                webView,
+                                PLAYER_DRM_SHIM_JS,
+                                setOf("*"),
+                            )
+                        }
+                    }
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
-                        databaseEnabled = true
+                        databaseEnabled = false
                         mediaPlaybackRequiresUserGesture = false
                         cacheMode = WebSettings.LOAD_DEFAULT
                         useWideViewPort = true
@@ -852,6 +891,27 @@ private fun EmbedPlayerContainer(
                         }
 
                         override fun onJsConfirm(
+                            view: WebView?,
+                            url: String?,
+                            message: String?,
+                            result: JsResult?,
+                        ): Boolean {
+                            result?.cancel()
+                            return true
+                        }
+
+                        override fun onJsPrompt(
+                            view: WebView?,
+                            url: String?,
+                            message: String?,
+                            defaultValue: String?,
+                            result: android.webkit.JsPromptResult?,
+                        ): Boolean {
+                            result?.cancel()
+                            return true
+                        }
+
+                        override fun onJsBeforeUnload(
                             view: WebView?,
                             url: String?,
                             message: String?,
@@ -941,11 +1001,35 @@ private fun EmbedPlayerContainer(
                                 onErrorChange("Server returned HTTP $status")
                             }
                         }
+
+                        override fun onRenderProcessGone(
+                            view: WebView?,
+                            detail: RenderProcessGoneDetail?,
+                        ): Boolean {
+                            Log.w(
+                                "EmbedPlayer",
+                                "WebView renderer gone (didCrash=${detail?.didCrash()})",
+                            )
+                            if (webViewRef === view) {
+                                webViewRef = null
+                            }
+                            safelyDestroyPlayerWebView(view)
+                            pageFinished = false
+                            onLoadingChange(false)
+                            onErrorChange("Stream player renderer restarted")
+                            return true
+                        }
                     }
 
                     loadUrl(embedUrl)
                     webViewRef = this
                 }
+            },
+            onRelease = { releasedView ->
+                if (webViewRef === releasedView) {
+                    webViewRef = null
+                }
+                safelyDestroyPlayerWebView(releasedView)
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -1044,6 +1128,32 @@ private fun EmbedPlayerContainer(
         }
     }
 }
+
+private fun safelyDestroyPlayerWebView(webView: WebView?) {
+    if (webView == null) return
+    runCatching {
+        webView.stopLoading()
+        webView.onPause()
+        webView.clearHistory()
+        webView.webChromeClient = null
+        webView.webViewClient = WebViewClient()
+        (webView.parent as? ViewGroup)?.removeView(webView)
+        webView.removeAllViews()
+        webView.destroy()
+    }
+}
+
+private val PLAYER_DRM_SHIM_JS = """
+    (function() {
+      try {
+        if (navigator && navigator.requestMediaKeySystemAccess) {
+          navigator.requestMediaKeySystemAccess = function() {
+            return Promise.reject(new DOMException('Key system not supported', 'NotSupportedError'));
+          };
+        }
+      } catch (e) {}
+    })();
+""".trimIndent()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

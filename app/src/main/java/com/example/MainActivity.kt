@@ -130,6 +130,7 @@ fun GlobalFlixApp() {
                     },
                     onToggleWatchlist = viewModel::toggleWatchlist,
                     onLoadMore = viewModel::loadMoreCatalog,
+                    onLoadMoreSection = viewModel::loadMoreForSection,
                     onRetryCatalog = { viewModel.refreshCatalog(isUserRetry = true) },
                     onDismissNotice = viewModel::dismissNotice,
                     onClearSnackbar = viewModel::clearSnackbar,
