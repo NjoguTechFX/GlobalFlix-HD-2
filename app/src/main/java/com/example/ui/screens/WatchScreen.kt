@@ -1,7 +1,11 @@
 package com.example.ui.screens
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -13,6 +17,7 @@ import android.os.Message
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
@@ -24,6 +29,9 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -90,6 +98,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -99,14 +108,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.ads.AdsterraBannerFormat
 import com.example.ads.SponsoredBannerSlot
 import com.example.model.DEFAULT_STREAMING_SERVERS
@@ -145,6 +154,12 @@ private enum class ServerAvailability {
     NOT_FOUND,
 }
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 @Composable
 fun WatchScreen(
     media: MediaItem,
@@ -155,9 +170,9 @@ fun WatchScreen(
     onSeasonSelectedForEpisodes: (Int) -> Unit = {},
     onToggleWatchlist: (MediaItem) -> Unit,
 ) {
-    BackHandler(onBack = onBack)
-
     val context = LocalContext.current
+    val view = LocalView.current
+    val activity = remember(context) { context.findActivity() }
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
@@ -175,7 +190,98 @@ fun WatchScreen(
     var playerErrorMessage by remember(media.id, selectedServerIndex, selectedSeason, selectedEpisode) {
         mutableStateOf<String?>(null)
     }
-    var isFullscreen by remember { mutableStateOf(false) }
+
+    var isFullscreenRequested by remember { mutableStateOf(false) }
+    var isHtmlCustomFullscreen by remember { mutableStateOf(false) }
+    var exitHtmlCustomSignal by remember { mutableIntStateOf(0) }
+    var suppressAutoLandscape by remember { mutableStateOf(false) }
+
+    val isPhysicalLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    LaunchedEffect(isPhysicalLandscape) {
+        if (!isPhysicalLandscape) {
+            suppressAutoLandscape = false
+        }
+    }
+
+    LaunchedEffect(suppressAutoLandscape) {
+        if (suppressAutoLandscape) {
+            delay(2200L)
+            if (!isFullscreenRequested && !isHtmlCustomFullscreen) {
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
+
+    val activeFullscreen = isFullscreenRequested ||
+        isHtmlCustomFullscreen ||
+        (isPhysicalLandscape && !suppressAutoLandscape)
+
+    val exitFullscreen: () -> Unit = {
+        isFullscreenRequested = false
+        if (isHtmlCustomFullscreen) {
+            exitHtmlCustomSignal++
+        }
+        if (isPhysicalLandscape) {
+            suppressAutoLandscape = true
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        } else {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    val enterFullscreen: () -> Unit = {
+        suppressAutoLandscape = false
+        isFullscreenRequested = true
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
+
+    BackHandler {
+        if (activeFullscreen) {
+            exitFullscreen()
+        } else {
+            onBack()
+        }
+    }
+
+    LaunchedEffect(isFullscreenRequested, isHtmlCustomFullscreen) {
+        if (isFullscreenRequested || isHtmlCustomFullscreen) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
+
+    // Apply immersive edge-to-edge bars & display cutout fill during wide landscape fullscreen
+    DisposableEffect(activeFullscreen, activity, view) {
+        val window = activity?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        if (activeFullscreen) {
+            if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+            controller?.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose { }
+    }
+
+    // Always restore portrait/unspecified orientation and system bars when exiting WatchScreen
+    DisposableEffect(activity, view) {
+        onDispose {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            val window = activity?.window
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (window != null) {
+                WindowCompat.getInsetsController(window, view)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
 
     val serverStatuses = remember(media.id, selectedSeason, selectedEpisode) {
         mutableStateMapOf<Int, ServerAvailability>()
@@ -287,59 +393,69 @@ fun WatchScreen(
 
     val isInWatchlist = watchlistIds.contains(media.id)
 
-    if (isFullscreen) {
-        Dialog(
-            onDismissRequest = { isFullscreen = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(PitchBlack),
-            ) {
-                key(selectedServerIndex, media.tmdbId, selectedSeason, selectedEpisode, reloadNonce) {
-                    EmbedPlayerContainer(
-                        embedUrl = embedUrl,
-                        isLoading = isPlayerLoading,
-                        errorMessage = playerErrorMessage,
-                        isFullscreen = true,
-                        onLoadingChange = { isPlayerLoading = it },
-                        onErrorChange = { err ->
-                            if (err != null) handleServerUnavailable(err) else playerErrorMessage = null
-                        },
-                        onServerStatusDetected = { status, reason ->
-                            when (status) {
-                                ServerAvailability.READY -> {
-                                    serverStatuses[selectedServerIndex] = ServerAvailability.READY
-                                    if (serverNotice?.contains("Trying") == true) {
-                                        serverNotice = "Source ready on ${DEFAULT_STREAMING_SERVERS[selectedServerIndex].label}"
-                                    }
-                                }
-                                ServerAvailability.NOT_FOUND -> handleServerUnavailable(reason)
-                                else -> {}
+    val playerSlot = remember(media.tmdbId, selectedServerIndex, selectedSeason, selectedEpisode, reloadNonce) {
+        movableContentOf<Modifier> { slotModifier ->
+            EmbedPlayerContainer(
+                embedUrl = embedUrl,
+                isLoading = isPlayerLoading,
+                errorMessage = playerErrorMessage,
+                isFullscreen = activeFullscreen,
+                exitCustomFullscreenSignal = exitHtmlCustomSignal,
+                onLoadingChange = { isPlayerLoading = it },
+                onErrorChange = { err ->
+                    if (err != null) handleServerUnavailable(err) else playerErrorMessage = null
+                },
+                onServerStatusDetected = { status, reason ->
+                    when (status) {
+                        ServerAvailability.READY -> {
+                            serverStatuses[selectedServerIndex] = ServerAvailability.READY
+                            if (serverNotice?.contains("Trying") == true) {
+                                serverNotice = "Source ready on ${DEFAULT_STREAMING_SERVERS[selectedServerIndex].label}"
                             }
-                        },
-                        onToggleFullscreen = { isFullscreen = false },
-                        onNextServer = {
-                            val nextIdx = (selectedServerIndex + 1) % DEFAULT_STREAMING_SERVERS.size
-                            selectedServerIndex = nextIdx
-                            playerErrorMessage = null
-                        },
-                        onRetry = {
-                            serverStatuses[selectedServerIndex] = ServerAvailability.CHECKING
-                            playerErrorMessage = null
-                            reloadNonce++
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-            }
+                        }
+                        ServerAvailability.NOT_FOUND -> handleServerUnavailable(reason)
+                        else -> {}
+                    }
+                },
+                onHtmlCustomFullscreenChanged = { active ->
+                    isHtmlCustomFullscreen = active
+                    if (active) {
+                        suppressAutoLandscape = false
+                        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    } else if (!isFullscreenRequested) {
+                        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    }
+                },
+                onToggleFullscreen = {
+                    if (activeFullscreen) exitFullscreen() else enterFullscreen()
+                },
+                onNextServer = {
+                    val nextIdx = (selectedServerIndex + 1) % DEFAULT_STREAMING_SERVERS.size
+                    selectedServerIndex = nextIdx
+                    playerErrorMessage = null
+                },
+                onRetry = {
+                    serverStatuses[selectedServerIndex] = ServerAvailability.CHECKING
+                    playerErrorMessage = null
+                    reloadNonce++
+                },
+                modifier = slotModifier,
+            )
         }
     }
 
-    Scaffold(
-        containerColor = PitchBlack,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    if (activeFullscreen) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(PitchBlack),
+        ) {
+            playerSlot(Modifier.fillMaxSize())
+        }
+    } else {
+        Scaffold(
+            containerColor = PitchBlack,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             Row(
                 modifier = Modifier
@@ -464,49 +580,14 @@ fun WatchScreen(
                 .verticalScroll(rememberScrollState()),
         ) {
             // Responsive 16:9 Multi-Server Video Player
-            if (!isFullscreen) {
-                key(selectedServerIndex, media.tmdbId, selectedSeason, selectedEpisode, reloadNonce) {
-                    EmbedPlayerContainer(
-                        embedUrl = embedUrl,
-                        isLoading = isPlayerLoading,
-                        errorMessage = playerErrorMessage,
-                        isFullscreen = false,
-                        onLoadingChange = { isPlayerLoading = it },
-                        onErrorChange = { err ->
-                            if (err != null) handleServerUnavailable(err) else playerErrorMessage = null
-                        },
-                        onServerStatusDetected = { status, reason ->
-                            when (status) {
-                                ServerAvailability.READY -> {
-                                    serverStatuses[selectedServerIndex] = ServerAvailability.READY
-                                    if (serverNotice?.contains("Trying") == true) {
-                                        serverNotice = "Source ready on ${DEFAULT_STREAMING_SERVERS[selectedServerIndex].label}"
-                                    }
-                                }
-                                ServerAvailability.NOT_FOUND -> handleServerUnavailable(reason)
-                                else -> {}
-                            }
-                        },
-                        onToggleFullscreen = { isFullscreen = true },
-                        onNextServer = {
-                            val nextIdx = (selectedServerIndex + 1) % DEFAULT_STREAMING_SERVERS.size
-                            selectedServerIndex = nextIdx
-                            playerErrorMessage = null
-                        },
-                        onRetry = {
-                            serverStatuses[selectedServerIndex] = ServerAvailability.CHECKING
-                            playerErrorMessage = null
-                            reloadNonce++
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .aspectRatio(16f / 9f)
-                            .clip(RoundedCornerShape(16.dp))
-                            .border(1.dp, SubtleBorder, RoundedCornerShape(16.dp)),
-                    )
-                }
-            }
+            playerSlot(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(16.dp))
+                    .border(1.dp, SubtleBorder, RoundedCornerShape(16.dp)),
+            )
 
             Spacer(Modifier.height(10.dp))
 
@@ -690,6 +771,7 @@ fun WatchScreen(
                     .height(24.dp),
             )
         }
+        }
     }
 }
 
@@ -700,9 +782,11 @@ private fun EmbedPlayerContainer(
     isLoading: Boolean,
     errorMessage: String?,
     isFullscreen: Boolean,
+    exitCustomFullscreenSignal: Int,
     onLoadingChange: (Boolean) -> Unit,
     onErrorChange: (String?) -> Unit,
     onServerStatusDetected: (ServerAvailability, String?) -> Unit,
+    onHtmlCustomFullscreenChanged: (Boolean) -> Unit,
     onToggleFullscreen: () -> Unit,
     onNextServer: () -> Unit,
     onRetry: () -> Unit,
@@ -716,6 +800,15 @@ private fun EmbedPlayerContainer(
     var pageFinished by remember(embedUrl) { mutableStateOf(false) }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
     var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+
+    LaunchedEffect(exitCustomFullscreenSignal) {
+        if (exitCustomFullscreenSignal > 0 && customFullscreenView != null) {
+            runCatching { customFullscreenCallback?.onCustomViewHidden() }
+            customFullscreenView = null
+            customFullscreenCallback = null
+            onHtmlCustomFullscreenChanged(false)
+        }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -766,45 +859,8 @@ private fun EmbedPlayerContainer(
             runCatching { customFullscreenCallback?.onCustomViewHidden() }
             customFullscreenView = null
             customFullscreenCallback = null
+            onHtmlCustomFullscreenChanged(false)
             webViewRef = null
-        }
-    }
-
-    if (customFullscreenView != null) {
-        Dialog(
-            onDismissRequest = {
-                runCatching { customFullscreenCallback?.onCustomViewHidden() }
-                customFullscreenView = null
-                customFullscreenCallback = null
-            },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(PitchBlack),
-            ) {
-                AndroidView(
-                    factory = { ctx ->
-                        val holder = android.widget.FrameLayout(ctx)
-                        customFullscreenView?.let { videoView ->
-                            (videoView.parent as? ViewGroup)?.removeView(videoView)
-                            holder.addView(
-                                videoView,
-                                ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                ),
-                            )
-                        }
-                        holder
-                    },
-                    onRelease = { holder ->
-                        holder.removeAllViews()
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
         }
     }
 
@@ -868,12 +924,14 @@ private fun EmbedPlayerContainer(
                             }
                             customFullscreenCallback = callback
                             customFullscreenView = view
+                            onHtmlCustomFullscreenChanged(true)
                         }
 
                         override fun onHideCustomView() {
                             runCatching { customFullscreenCallback?.onCustomViewHidden() }
                             customFullscreenView = null
                             customFullscreenCallback = null
+                            onHtmlCustomFullscreenChanged(false)
                         }
 
                         override fun onPermissionRequest(request: PermissionRequest?) {
@@ -1033,6 +1091,32 @@ private fun EmbedPlayerContainer(
             },
             modifier = Modifier.fillMaxSize(),
         )
+
+        val videoCustomView = customFullscreenView
+        if (videoCustomView != null) {
+            key(videoCustomView) {
+                AndroidView(
+                    factory = { ctx ->
+                        android.widget.FrameLayout(ctx).apply {
+                            (videoCustomView.parent as? ViewGroup)?.removeView(videoCustomView)
+                            addView(
+                                videoCustomView,
+                                ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                ),
+                            )
+                        }
+                    },
+                    onRelease = { holder ->
+                        holder.removeAllViews()
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(PitchBlack),
+                )
+            }
+        }
 
         // Fullscreen Toggle Button (top-right)
         IconButton(

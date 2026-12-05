@@ -25,3 +25,5 @@ dependencyResolutionManagement {
 rootProject.name = "GlobalFlix HD"
 
 include(":app")
+include(":core")
+include(":tv")
