@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -78,6 +79,7 @@ fun TopNavbar(
     onSearchQueryChange: (String) -> Unit,
     onOpenAuthModal: () -> Unit,
     onSignOutClick: () -> Unit,
+    onSwitchToTvMode: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var searchExpanded by remember { mutableStateOf(false) }
@@ -116,6 +118,38 @@ fun TopNavbar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                Surface(
+                    onClick = onSwitchToTvMode,
+                    shape = RoundedCornerShape(18.dp),
+                    color = ElevatedCharcoal,
+                    border = androidx.compose.foundation.BorderStroke(
+                        width = 1.dp,
+                        color = YellowGold.copy(alpha = 0.55f),
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("tv_mode_toggle_button"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Tv,
+                            contentDescription = stringResource(R.string.switch_to_tv_mode),
+                            tint = YellowGold,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "TV",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = YellowGold,
+                        )
+                    }
+                }
+
                 IconButton(
                     onClick = {
                         searchExpanded = !searchExpanded

@@ -105,6 +105,7 @@ fun HomeScreen(
     onRetryCatalog: () -> Unit,
     onDismissNotice: () -> Unit,
     onClearSnackbar: () -> Unit,
+    onSwitchToTvMode: () -> Unit = {},
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     var focusedSectionId by remember { mutableStateOf<String?>(null) }
@@ -157,6 +158,7 @@ fun HomeScreen(
                 onSearchQueryChange = onSearchQueryChange,
                 onOpenAuthModal = onOpenAuthModal,
                 onSignOutClick = onSignOutClick,
+                onSwitchToTvMode = onSwitchToTvMode,
             )
         },
     ) { innerPadding ->

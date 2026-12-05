@@ -69,7 +69,7 @@ class MainActivity : ComponentActivity() {
 fun GlobalFlixApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val deviceProfile = remember(context) { DeviceProfileDetector.detect(context) }
+    var deviceProfile by remember(context) { mutableStateOf(DeviceProfileDetector.detect(context)) }
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val auth = Firebase.auth
@@ -143,6 +143,9 @@ fun GlobalFlixApp() {
                         onRetryCatalog = { viewModel.refreshCatalog(isUserRetry = true) },
                         onDismissNotice = viewModel::dismissNotice,
                         onClearSnackbar = viewModel::clearSnackbar,
+                        onSwitchToPhoneMode = {
+                            deviceProfile = DeviceProfileDetector.setTvModeEnabled(context, false)
+                        },
                     )
                 } else {
                     HomeScreen(
@@ -167,6 +170,9 @@ fun GlobalFlixApp() {
                         onRetryCatalog = { viewModel.refreshCatalog(isUserRetry = true) },
                         onDismissNotice = viewModel::dismissNotice,
                         onClearSnackbar = viewModel::clearSnackbar,
+                        onSwitchToTvMode = {
+                            deviceProfile = DeviceProfileDetector.setTvModeEnabled(context, true)
+                        },
                     )
                 }
             }

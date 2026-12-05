@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -105,6 +106,7 @@ fun TvNavigationRail(
     onSelectSearch: () -> Unit,
     onSelectCategory: (NavCategory) -> Unit,
     onAccountClick: () -> Unit,
+    onSwitchToPhoneMode: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -189,6 +191,14 @@ fun TvNavigationRail(
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             HorizontalDivider(color = SubtleBorder, modifier = Modifier.padding(bottom = 4.dp))
+            TvRailNavItem(
+                icon = Icons.Default.Smartphone,
+                label = stringResource(R.string.switch_to_phone_mode),
+                selected = false,
+                accentGold = true,
+                onClick = onSwitchToPhoneMode,
+                testTag = "tv_rail_phone_mode",
+            )
             TvRailNavItem(
                 icon = Icons.Default.AccountCircle,
                 label = currentUser?.displayName?.substringBefore(" ") ?: "Sign In",

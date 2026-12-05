@@ -28,4 +28,6 @@
     <string name="sponsored_featured_title">Support Free HD Streaming</string>
     <string name="sponsored_featured_subtitle">Check out featured partner offers in your browser to help keep streams free and fast.</string>
     <string name="sponsored_featured_cta">Visit Partner</string>
+    <string name="switch_to_tv_mode">TV Mode</string>
+    <string name="switch_to_phone_mode">Phone Mode</string>
 </resources>

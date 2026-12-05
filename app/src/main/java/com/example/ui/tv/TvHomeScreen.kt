@@ -97,6 +97,7 @@ fun TvHomeScreen(
     onRetryCatalog: () -> Unit,
     onDismissNotice: () -> Unit,
     onClearSnackbar: () -> Unit,
+    onSwitchToPhoneMode: () -> Unit = {},
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     var isSearchMode by remember { mutableStateOf(false) }
@@ -166,6 +167,7 @@ fun TvHomeScreen(
                         onSignOutClick()
                     }
                 },
+                onSwitchToPhoneMode = onSwitchToPhoneMode,
             )
 
             Box(

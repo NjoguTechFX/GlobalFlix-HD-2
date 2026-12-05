@@ -17,6 +17,9 @@ data class DeviceProfile(
 }
 
 object DeviceProfileDetector {
+    private const val PREFS_NAME = "globalflix_device_mode"
+    private const val KEY_TV_OVERRIDE = "tv_mode_override" // "auto", "tv", "phone"
+
     @Volatile
     private var cached: DeviceProfile? = null
 
@@ -43,12 +46,32 @@ object DeviceProfileDetector {
             (totalRamMb in 1L..2450L) ||
             memoryClass <= 192
 
-        val isTv = uiModeTelevision || hasLeanback || lacksTouchscreen
+        val autoIsTv = uiModeTelevision || hasLeanback || lacksTouchscreen
+        val resolvedIsTv = when (getSavedOverride(appContext)) {
+            "tv" -> true
+            "phone" -> false
+            else -> autoIsTv
+        }
 
         return DeviceProfile(
-            isTv = isTv,
+            isTv = resolvedIsTv,
             isLowRam = isLowRam,
             totalRamMb = totalRamMb,
         ).also { cached = it }
+    }
+
+    fun getSavedOverride(context: Context): String {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_TV_OVERRIDE, "auto") ?: "auto"
+    }
+
+    fun setTvModeEnabled(context: Context, enabled: Boolean): DeviceProfile {
+        val appContext = context.applicationContext
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_TV_OVERRIDE, if (enabled) "tv" else "phone")
+            .apply()
+        cached = null
+        return detect(appContext)
     }
 }
