@@ -3,9 +3,11 @@ package com.example.ui.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.CatalogCacheStore
 import com.example.data.CatalogDataSource
 import com.example.data.FallbackCatalog
 import com.example.data.SupabaseCatalogRepository
+import com.example.data.TmdbCatalogBundle
 import com.example.data.TmdbFetchResult
 import com.example.data.TmdbRepository
 import com.example.data.WatchlistRepository
@@ -418,6 +420,8 @@ class GlobalFlixViewModel(
     private val catalogRepository: SupabaseCatalogRepository,
     private val watchlistRepository: WatchlistRepository?,
     private val currentUserId: String?,
+    private val catalogCacheStore: CatalogCacheStore? = null,
+    private val isLowSpecTv: Boolean = false,
 ) : ViewModel() {
 
     private val _selectedCategory = MutableStateFlow(NavCategory.HOME)
@@ -443,11 +447,13 @@ class GlobalFlixViewModel(
     private val _exhaustedSections = MutableStateFlow<Set<String>>(emptySet())
     private val _snackbarMessage = MutableStateFlow<String?>(null)
 
-    private var nextMoviePage = 5
-    private var nextTvPage = 5
-    private var nextNowPlayingPage = 5
-    private var nextTopMoviesPage = 5
-    private var nextTopTvPage = 5
+    private val initialCoreNextPage = if (isLowSpecTv) 3 else 5
+    private val initialGenreNextPage = if (isLowSpecTv) 2 else 3
+    private var nextMoviePage = initialCoreNextPage
+    private var nextTvPage = initialCoreNextPage
+    private var nextNowPlayingPage = initialCoreNextPage
+    private var nextTopMoviesPage = initialCoreNextPage
+    private var nextTopTvPage = initialCoreNextPage
     private val nextGenrePage = mutableMapOf<String, Int>()
 
     private val _tvSeasonsCache = MutableStateFlow<Map<Long, List<SeasonInfo>>>(emptyMap())
@@ -539,57 +545,85 @@ class GlobalFlixViewModel(
     )
 
     init {
-        refreshCatalog()
+        viewModelScope.launch {
+            val cached = catalogCacheStore?.load()
+            if (cached != null) {
+                applyLiveBundle(cached, preserveGenreMaps = false)
+            }
+            refreshCatalog(isUserRetry = false, hasCachedPreview = cached != null)
+        }
     }
 
-    fun refreshCatalog(isUserRetry: Boolean = false) {
+    private fun applyLiveBundle(bundle: TmdbCatalogBundle, preserveGenreMaps: Boolean) {
+        _liveTrending.value = bundle.trending
+        _liveTopMovies.value = bundle.topRatedMovies
+        _livePopularMovies.value = bundle.popularMovies
+        _liveNowPlayingMovies.value = bundle.nowPlayingMovies
+        _livePopularTv.value = bundle.popularTv
+        _liveTopRatedTv.value = bundle.topRatedTv
+        if (!preserveGenreMaps || bundle.genreMovies.isNotEmpty()) {
+            _liveGenreMovies.value = bundle.genreMovies
+        }
+        if (!preserveGenreMaps || bundle.genreTv.isNotEmpty()) {
+            _liveGenreTv.value = bundle.genreTv
+        }
+        _catalogItems.value = bundle.mergedAll
+        _catalogSource.value = CatalogDataSource.LIVE_SUPABASE
+        _catalogNotice.value = null
+        _noticeDismissed.value = false
+    }
+
+    fun refreshCatalog(isUserRetry: Boolean = false, hasCachedPreview: Boolean = false) {
         if (_isRefreshing.value) return
         viewModelScope.launch {
             _isRefreshing.value = true
             if (isUserRetry) {
                 _catalogNotice.value = "Retrying live TMDB connection…"
             }
-            nextMoviePage = 5
-            nextTvPage = 5
-            nextNowPlayingPage = 5
-            nextTopMoviesPage = 5
-            nextTopTvPage = 5
+            nextMoviePage = initialCoreNextPage
+            nextTvPage = initialCoreNextPage
+            nextNowPlayingPage = initialCoreNextPage
+            nextTopMoviesPage = initialCoreNextPage
+            nextTopTvPage = initialCoreNextPage
             nextGenrePage.clear()
             _exhaustedSections.value = emptySet()
-            when (val tmdbResult = tmdbRepository.fetchLiveCatalog()) {
+
+            val tmdbResult = tmdbRepository.fetchLiveCatalog(
+                onPhase1Ready = { phase1Bundle ->
+                    // Show core rows right away if we don't already have cached/live content
+                    if (!hasCachedPreview && _liveTrending.value.isEmpty()) {
+                        applyLiveBundle(phase1Bundle, preserveGenreMaps = true)
+                    }
+                },
+            )
+            when (tmdbResult) {
                 is TmdbFetchResult.Success -> {
                     val tmdbBundle = tmdbResult.bundle
-                    _liveTrending.value = tmdbBundle.trending
-                    _liveTopMovies.value = tmdbBundle.topRatedMovies
-                    _livePopularMovies.value = tmdbBundle.popularMovies
-                    _liveNowPlayingMovies.value = tmdbBundle.nowPlayingMovies
-                    _livePopularTv.value = tmdbBundle.popularTv
-                    _liveTopRatedTv.value = tmdbBundle.topRatedTv
-                    _liveGenreMovies.value = tmdbBundle.genreMovies
-                    _liveGenreTv.value = tmdbBundle.genreTv
-                    _catalogItems.value = tmdbBundle.mergedAll
-                    _catalogSource.value = CatalogDataSource.LIVE_SUPABASE
-                    _catalogNotice.value = null
-                    _noticeDismissed.value = false
+                    applyLiveBundle(tmdbBundle, preserveGenreMaps = false)
+                    launch { catalogCacheStore?.save(tmdbBundle) }
                     if (isUserRetry) {
-                        _snackbarMessage.value = "Connected to TMDB (${tmdbBundle.mergedAll.size} live titles)"
+                        _snackbarMessage.value = "Connected to live TMDB catalog"
                     }
                 }
                 is TmdbFetchResult.Failure -> {
-                    val result = catalogRepository.loadCatalog()
-                    _liveTrending.value = emptyList()
-                    _liveTopMovies.value = emptyList()
-                    _livePopularMovies.value = emptyList()
-                    _liveNowPlayingMovies.value = emptyList()
-                    _livePopularTv.value = emptyList()
-                    _liveTopRatedTv.value = emptyList()
-                    _liveGenreMovies.value = emptyMap()
-                    _liveGenreTv.value = emptyMap()
-                    _catalogItems.value = result.items.distinctBy { it.id }
-                    _catalogSource.value = result.source
-                    _catalogNotice.value =
-                        "Live TMDB unavailable (${tmdbResult.reason}) • Showing ${result.items.size} fallback titles"
-                    _noticeDismissed.value = false
+                    val alreadyHasLive = _catalogSource.value == CatalogDataSource.LIVE_SUPABASE &&
+                        _catalogItems.value.size > FallbackCatalog.items.size
+                    if (!alreadyHasLive) {
+                        val result = catalogRepository.loadCatalog()
+                        _liveTrending.value = emptyList()
+                        _liveTopMovies.value = emptyList()
+                        _livePopularMovies.value = emptyList()
+                        _liveNowPlayingMovies.value = emptyList()
+                        _livePopularTv.value = emptyList()
+                        _liveTopRatedTv.value = emptyList()
+                        _liveGenreMovies.value = emptyMap()
+                        _liveGenreTv.value = emptyMap()
+                        _catalogItems.value = result.items.distinctBy { it.id }
+                        _catalogSource.value = result.source
+                        _catalogNotice.value =
+                            "Live TMDB unavailable (${tmdbResult.reason}) • Showing fallback catalog"
+                        _noticeDismissed.value = false
+                    }
                     if (isUserRetry) {
                         _snackbarMessage.value = "Retry failed: ${tmdbResult.reason.take(90)}"
                     }
@@ -700,7 +734,7 @@ class GlobalFlixViewModel(
                             else -> null
                         }
                         val key = "${mediaType?.name ?: "ALL"}_${genre.name}"
-                        val page = nextGenrePage[key] ?: 3
+                        val page = nextGenrePage[key] ?: initialGenreNextPage
                         val items = tmdbRepository.fetchGenrePage(genre, mediaType, page)
                         if (items.isNotEmpty()) {
                             nextGenrePage[key] = page + 1

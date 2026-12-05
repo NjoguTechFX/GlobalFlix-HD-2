@@ -30,6 +30,7 @@ import androidx.navigation.navArgument
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.authStateFlow
 import com.example.auth.signOut
+import com.example.data.CatalogCacheStore
 import com.example.data.SupabaseCatalogRepository
 import com.example.data.TmdbRepository
 import com.example.data.WatchlistRepository
@@ -37,7 +38,10 @@ import com.example.ui.components.AuthModal
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.WatchScreen
 import com.example.ui.theme.GlobalFlixTheme
+import com.example.ui.tv.TvHomeScreen
+import com.example.ui.tv.TvWatchScreen
 import com.example.ui.viewmodel.GlobalFlixViewModel
+import com.example.util.DeviceProfileDetector
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -65,6 +69,7 @@ class MainActivity : ComponentActivity() {
 fun GlobalFlixApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val deviceProfile = remember(context) { DeviceProfileDetector.detect(context) }
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val auth = Firebase.auth
@@ -90,14 +95,17 @@ fun GlobalFlixApp() {
                     val app = checkNotNull(this[APPLICATION_KEY]) {
                         "APPLICATION_KEY missing from CreationExtras"
                     }
+                    val profile = DeviceProfileDetector.detect(app)
                     val databaseId = app.getString(R.string.firestore_database_id)
                     val db = FirebaseFirestore.getInstance(databaseId)
                     val watchlistRepo = if (uidOrNull != null) WatchlistRepository(db, auth) else null
                     GlobalFlixViewModel(
-                        tmdbRepository = TmdbRepository(),
+                        tmdbRepository = TmdbRepository(isLowSpecTv = profile.isLowSpecTv),
                         catalogRepository = SupabaseCatalogRepository(),
                         watchlistRepository = watchlistRepo,
                         currentUserId = uidOrNull,
+                        catalogCacheStore = CatalogCacheStore(app),
+                        isLowSpecTv = profile.isLowSpecTv,
                     )
                 }
             },
@@ -112,29 +120,55 @@ fun GlobalFlixApp() {
             startDestination = ROUTE_HOME,
         ) {
             composable(ROUTE_HOME) {
-                HomeScreen(
-                    uiState = uiState,
-                    currentUser = currentUser,
-                    onSelectCategory = viewModel::selectCategory,
-                    onSelectGenre = viewModel::selectGenre,
-                    onSearchQueryChange = viewModel::updateSearchQuery,
-                    onOpenAuthModal = { showAuthModal = true },
-                    onSignOutClick = {
-                        signOut(
-                            credentialManager = credentialManager,
-                            scope = scope,
-                        )
-                    },
-                    onWatchMedia = { media ->
-                        navController.navigate("watch/${media.id}")
-                    },
-                    onToggleWatchlist = viewModel::toggleWatchlist,
-                    onLoadMore = viewModel::loadMoreCatalog,
-                    onLoadMoreSection = viewModel::loadMoreForSection,
-                    onRetryCatalog = { viewModel.refreshCatalog(isUserRetry = true) },
-                    onDismissNotice = viewModel::dismissNotice,
-                    onClearSnackbar = viewModel::clearSnackbar,
-                )
+                if (deviceProfile.isTv) {
+                    TvHomeScreen(
+                        uiState = uiState,
+                        currentUser = currentUser,
+                        onSelectCategory = viewModel::selectCategory,
+                        onSelectGenre = viewModel::selectGenre,
+                        onSearchQueryChange = viewModel::updateSearchQuery,
+                        onOpenAuthModal = { showAuthModal = true },
+                        onSignOutClick = {
+                            signOut(
+                                credentialManager = credentialManager,
+                                scope = scope,
+                            )
+                        },
+                        onWatchMedia = { media ->
+                            navController.navigate("watch/${media.id}")
+                        },
+                        onToggleWatchlist = viewModel::toggleWatchlist,
+                        onLoadMore = viewModel::loadMoreCatalog,
+                        onLoadMoreSection = viewModel::loadMoreForSection,
+                        onRetryCatalog = { viewModel.refreshCatalog(isUserRetry = true) },
+                        onDismissNotice = viewModel::dismissNotice,
+                        onClearSnackbar = viewModel::clearSnackbar,
+                    )
+                } else {
+                    HomeScreen(
+                        uiState = uiState,
+                        currentUser = currentUser,
+                        onSelectCategory = viewModel::selectCategory,
+                        onSelectGenre = viewModel::selectGenre,
+                        onSearchQueryChange = viewModel::updateSearchQuery,
+                        onOpenAuthModal = { showAuthModal = true },
+                        onSignOutClick = {
+                            signOut(
+                                credentialManager = credentialManager,
+                                scope = scope,
+                            )
+                        },
+                        onWatchMedia = { media ->
+                            navController.navigate("watch/${media.id}")
+                        },
+                        onToggleWatchlist = viewModel::toggleWatchlist,
+                        onLoadMore = viewModel::loadMoreCatalog,
+                        onLoadMoreSection = viewModel::loadMoreForSection,
+                        onRetryCatalog = { viewModel.refreshCatalog(isUserRetry = true) },
+                        onDismissNotice = viewModel::dismissNotice,
+                        onClearSnackbar = viewModel::clearSnackbar,
+                    )
+                }
             }
 
             composable(
@@ -154,21 +188,39 @@ fun GlobalFlixApp() {
                     val related = remember(media.id, uiState.allMedia) {
                         uiState.allMedia.filter { it.id != media.id }.take(8)
                     }
-                    WatchScreen(
-                        media = resolvedMedia,
-                        relatedMedia = related,
-                        watchlistIds = uiState.watchlistIds,
-                        onBack = { navController.popBackStack() },
-                        onSelectRelated = { nextMedia ->
-                            navController.navigate("watch/${nextMedia.id}") {
-                                popUpTo("watch/$mediaId") { inclusive = true }
-                            }
-                        },
-                        onSeasonSelectedForEpisodes = { seasonNum ->
-                            viewModel.loadSeasonEpisodes(media.tmdbId, seasonNum)
-                        },
-                        onToggleWatchlist = viewModel::toggleWatchlist,
-                    )
+                    if (deviceProfile.isTv) {
+                        TvWatchScreen(
+                            media = resolvedMedia,
+                            relatedMedia = related,
+                            watchlistIds = uiState.watchlistIds,
+                            onBack = { navController.popBackStack() },
+                            onSelectRelated = { nextMedia ->
+                                navController.navigate("watch/${nextMedia.id}") {
+                                    popUpTo("watch/$mediaId") { inclusive = true }
+                                }
+                            },
+                            onSeasonSelectedForEpisodes = { seasonNum ->
+                                viewModel.loadSeasonEpisodes(media.tmdbId, seasonNum)
+                            },
+                            onToggleWatchlist = viewModel::toggleWatchlist,
+                        )
+                    } else {
+                        WatchScreen(
+                            media = resolvedMedia,
+                            relatedMedia = related,
+                            watchlistIds = uiState.watchlistIds,
+                            onBack = { navController.popBackStack() },
+                            onSelectRelated = { nextMedia ->
+                                navController.navigate("watch/${nextMedia.id}") {
+                                    popUpTo("watch/$mediaId") { inclusive = true }
+                                }
+                            },
+                            onSeasonSelectedForEpisodes = { seasonNum ->
+                                viewModel.loadSeasonEpisodes(media.tmdbId, seasonNum)
+                            },
+                            onToggleWatchlist = viewModel::toggleWatchlist,
+                        )
+                    }
                 }
             }
         }

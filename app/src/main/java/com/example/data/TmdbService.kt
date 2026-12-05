@@ -141,7 +141,9 @@ sealed interface TmdbFetchResult {
     data class Failure(val reason: String) : TmdbFetchResult
 }
 
-class TmdbRepository {
+class TmdbRepository(
+    private val isLowSpecTv: Boolean = false,
+) {
     private val supabaseUrl: String = normalizeSupabaseOrigin(BuildConfig.SUPABASE_URL)
     private val supabaseAnonKey: String = BuildConfig.SUPABASE_ANON_KEY.trim()
 
@@ -169,8 +171,8 @@ class TmdbRepository {
         }
 
         val dispatcher = Dispatcher().apply {
-            maxRequests = 48
-            maxRequestsPerHost = 16
+            maxRequests = if (isLowSpecTv) 12 else 48
+            maxRequestsPerHost = if (isLowSpecTv) 4 else 16
         }
 
         val client = OkHttpClient.Builder()
@@ -228,7 +230,9 @@ class TmdbRepository {
         }
     }
 
-    suspend fun fetchLiveCatalog(): TmdbFetchResult = withContext(Dispatchers.IO) {
+    suspend fun fetchLiveCatalog(
+        onPhase1Ready: ((TmdbCatalogBundle) -> Unit)? = null,
+    ): TmdbFetchResult = withContext(Dispatchers.IO) {
         if (!isConfigured) {
             return@withContext TmdbFetchResult.Failure(
                 "Missing SUPABASE_URL or SUPABASE_ANON_KEY in AI Studio Secrets",
@@ -236,7 +240,7 @@ class TmdbRepository {
         }
         try {
             supervisorScope {
-                // Phase 1: Verify tmdb-proxy works and grab core rows first (fail-fast if proxy/auth is misconfigured)
+                // Phase 1: Grab page 1 of core carousels immediately so UI shows live movies fast
                 val trendingP1 = async { safePaged("/trending/all/week", page = 1) }
                 val topMoviesP1 = async { safePaged("/movie/top_rated", page = 1) }
                 val popularMoviesP1 = async { safePaged("/movie/popular", page = 1) }
@@ -269,54 +273,97 @@ class TmdbRepository {
                     return@supervisorScope TmdbFetchResult.Failure(reason)
                 }
 
-                // Phase 2: Core endpoints succeeded — fetch deeper pages & genre catalogs in parallel
+                // Emit Phase 1 bundle immediately so low-spec TVs & phones become interactive right away
+                if (onPhase1Ready != null) {
+                    val p1Trending = t1.first?.results.orEmpty()
+                        .filter { (it.mediaType == "movie" || it.mediaType == "tv") && isPlayableRelease(it) }
+                        .distinctBy { "${it.mediaType}-${it.id}" }
+                        .mapIndexed { idx, item ->
+                            val type = if (item.mediaType == "tv") MediaType.TV else MediaType.MOVIE
+                            item.toDomain(forcedType = type, isTrending = true, isFeatured = idx == 0)
+                        }
+                    val p1TopMovies = m1.first?.results.orEmpty().filter { isPlayableRelease(it) }.distinctBy { it.id }
+                        .map { it.toDomain(forcedType = MediaType.MOVIE) }
+                    val p1PopMovies = pm1.first?.results.orEmpty().filter { isPlayableRelease(it) }.distinctBy { it.id }
+                        .map { it.toDomain(forcedType = MediaType.MOVIE) }
+                    val p1NowPlaying = np1.first?.results.orEmpty().filter { isPlayableRelease(it) }.distinctBy { it.id }
+                        .map { it.toDomain(forcedType = MediaType.MOVIE, isTrending = true) }
+                    val p1PopTv = tv1.first?.results.orEmpty().filter { isPlayableRelease(it) }.distinctBy { it.id }
+                        .map { it.toDomain(forcedType = MediaType.TV) }
+                    val p1TopTv = ttv1.first?.results.orEmpty().filter { isPlayableRelease(it) }.distinctBy { it.id }
+                        .map { it.toDomain(forcedType = MediaType.TV) }
+
+                    val p1Merged = mergeItems(
+                        p1Trending + p1PopMovies + p1NowPlaying + p1TopMovies + p1PopTv + p1TopTv,
+                    )
+                    if (p1Merged.isNotEmpty()) {
+                        onPhase1Ready(
+                            TmdbCatalogBundle(
+                                trending = p1Trending,
+                                topRatedMovies = p1TopMovies,
+                                popularMovies = p1PopMovies,
+                                nowPlayingMovies = p1NowPlaying,
+                                popularTv = p1PopTv,
+                                topRatedTv = p1TopTv,
+                                mergedAll = p1Merged,
+                            ),
+                        )
+                    }
+                }
+
+                // Phase 2: Load deeper pages & genres (bounded concurrency & fewer eager pages on low-RAM TVs)
                 val trendingP2 = async { safePaged("/trending/all/week", page = 2) }
                 val topMoviesP2 = async { safePaged("/movie/top_rated", page = 2) }
-                val topMoviesP3 = async { safePaged("/movie/top_rated", page = 3) }
-                val topMoviesP4 = async { safePaged("/movie/top_rated", page = 4) }
                 val popularMoviesP2 = async { safePaged("/movie/popular", page = 2) }
-                val popularMoviesP3 = async { safePaged("/movie/popular", page = 3) }
-                val popularMoviesP4 = async { safePaged("/movie/popular", page = 4) }
                 val nowPlayingP2 = async { safePaged("/movie/now_playing", page = 2) }
-                val nowPlayingP3 = async { safePaged("/movie/now_playing", page = 3) }
-                val nowPlayingP4 = async { safePaged("/movie/now_playing", page = 4) }
                 val popularTvP2 = async { safePaged("/tv/popular", page = 2) }
-                val popularTvP3 = async { safePaged("/tv/popular", page = 3) }
-                val popularTvP4 = async { safePaged("/tv/popular", page = 4) }
                 val topTvP2 = async { safePaged("/tv/top_rated", page = 2) }
-                val topTvP3 = async { safePaged("/tv/top_rated", page = 3) }
-                val topTvP4 = async { safePaged("/tv/top_rated", page = 4) }
+
+                val topMoviesP3 = if (!isLowSpecTv) async { safePaged("/movie/top_rated", page = 3) } else null
+                val topMoviesP4 = if (!isLowSpecTv) async { safePaged("/movie/top_rated", page = 4) } else null
+                val popularMoviesP3 = if (!isLowSpecTv) async { safePaged("/movie/popular", page = 3) } else null
+                val popularMoviesP4 = if (!isLowSpecTv) async { safePaged("/movie/popular", page = 4) } else null
+                val nowPlayingP3 = if (!isLowSpecTv) async { safePaged("/movie/now_playing", page = 3) } else null
+                val nowPlayingP4 = if (!isLowSpecTv) async { safePaged("/movie/now_playing", page = 4) } else null
+                val popularTvP3 = if (!isLowSpecTv) async { safePaged("/tv/popular", page = 3) } else null
+                val popularTvP4 = if (!isLowSpecTv) async { safePaged("/tv/popular", page = 4) } else null
+                val topTvP3 = if (!isLowSpecTv) async { safePaged("/tv/top_rated", page = 3) } else null
+                val topTvP4 = if (!isLowSpecTv) async { safePaged("/tv/top_rated", page = 4) } else null
 
                 val movieGenreDeferreds = MOVIE_GENRE_IDS.entries.map { (genre, genreId) ->
-                    genre to listOf(
-                        async { runCatching { api.discoverByGenre("/discover/movie", withGenres = genreId, page = 1) }.getOrNull() },
-                        async { runCatching { api.discoverByGenre("/discover/movie", withGenres = genreId, page = 2) }.getOrNull() },
-                    )
+                    genre to buildList {
+                        add(async { runCatching { api.discoverByGenre("/discover/movie", withGenres = genreId, page = 1) }.getOrNull() })
+                        if (!isLowSpecTv) {
+                            add(async { runCatching { api.discoverByGenre("/discover/movie", withGenres = genreId, page = 2) }.getOrNull() })
+                        }
+                    }
                 }
 
                 val tvGenreDeferreds = TV_GENRE_IDS.entries.map { (genre, genreId) ->
-                    genre to listOf(
-                        async { runCatching { api.discoverByGenre("/discover/tv", withGenres = genreId, page = 1) }.getOrNull() },
-                        async { runCatching { api.discoverByGenre("/discover/tv", withGenres = genreId, page = 2) }.getOrNull() },
-                    )
+                    genre to buildList {
+                        add(async { runCatching { api.discoverByGenre("/discover/tv", withGenres = genreId, page = 1) }.getOrNull() })
+                        if (!isLowSpecTv) {
+                            add(async { runCatching { api.discoverByGenre("/discover/tv", withGenres = genreId, page = 2) }.getOrNull() })
+                        }
+                    }
                 }
 
                 val t2 = trendingP2.await()
                 val m2 = topMoviesP2.await()
-                val m3 = topMoviesP3.await()
-                val m4 = topMoviesP4.await()
+                val m3 = topMoviesP3?.await()
+                val m4 = topMoviesP4?.await()
                 val pm2 = popularMoviesP2.await()
-                val pm3 = popularMoviesP3.await()
-                val pm4 = popularMoviesP4.await()
+                val pm3 = popularMoviesP3?.await()
+                val pm4 = popularMoviesP4?.await()
                 val np2 = nowPlayingP2.await()
-                val np3 = nowPlayingP3.await()
-                val np4 = nowPlayingP4.await()
+                val np3 = nowPlayingP3?.await()
+                val np4 = nowPlayingP4?.await()
                 val tv2 = popularTvP2.await()
-                val tv3 = popularTvP3.await()
-                val tv4 = popularTvP4.await()
+                val tv3 = popularTvP3?.await()
+                val tv4 = popularTvP4?.await()
                 val ttv2 = topTvP2.await()
-                val ttv3 = topTvP3.await()
-                val ttv4 = topTvP4.await()
+                val ttv3 = topTvP3?.await()
+                val ttv4 = topTvP4?.await()
 
                 val trendingRaw = listOfNotNull(t1.first, t2.first)
                     .flatMap { it.results.orEmpty() }
@@ -332,31 +379,31 @@ class TmdbRepository {
                     )
                 }
 
-                val topMovies = listOfNotNull(m1.first, m2.first, m3.first, m4.first)
+                val topMovies = listOfNotNull(m1.first, m2.first, m3?.first, m4?.first)
                     .flatMap { it.results.orEmpty() }
                     .filter { isPlayableRelease(it) }
                     .distinctBy { it.id }
                     .map { it.toDomain(forcedType = MediaType.MOVIE) }
 
-                val popularMovies = listOfNotNull(pm1.first, pm2.first, pm3.first, pm4.first)
+                val popularMovies = listOfNotNull(pm1.first, pm2.first, pm3?.first, pm4?.first)
                     .flatMap { it.results.orEmpty() }
                     .filter { isPlayableRelease(it) }
                     .distinctBy { it.id }
                     .map { it.toDomain(forcedType = MediaType.MOVIE) }
 
-                val nowPlayingMovies = listOfNotNull(np1.first, np2.first, np3.first, np4.first)
+                val nowPlayingMovies = listOfNotNull(np1.first, np2.first, np3?.first, np4?.first)
                     .flatMap { it.results.orEmpty() }
                     .filter { isPlayableRelease(it) }
                     .distinctBy { it.id }
                     .map { it.toDomain(forcedType = MediaType.MOVIE, isTrending = true) }
 
-                val popularTv = listOfNotNull(tv1.first, tv2.first, tv3.first, tv4.first)
+                val popularTv = listOfNotNull(tv1.first, tv2.first, tv3?.first, tv4?.first)
                     .flatMap { it.results.orEmpty() }
                     .filter { isPlayableRelease(it) }
                     .distinctBy { it.id }
                     .map { it.toDomain(forcedType = MediaType.TV) }
 
-                val topRatedTv = listOfNotNull(ttv1.first, ttv2.first, ttv3.first, ttv4.first)
+                val topRatedTv = listOfNotNull(ttv1.first, ttv2.first, ttv3?.first, ttv4?.first)
                     .flatMap { it.results.orEmpty() }
                     .filter { isPlayableRelease(it) }
                     .distinctBy { it.id }
@@ -386,26 +433,14 @@ class TmdbRepository {
                     }
                 }
 
-                val mergedMap = linkedMapOf<String, MediaItem>()
-                val allLists = trending + popularMovies + nowPlayingMovies + topMovies +
-                    popularTv + topRatedTv +
-                    genreMoviesMap.values.flatten() +
-                    genreTvMap.values.flatten()
+                val mergedList = mergeItems(
+                    trending + popularMovies + nowPlayingMovies + topMovies +
+                        popularTv + topRatedTv +
+                        genreMoviesMap.values.flatten() +
+                        genreTvMap.values.flatten(),
+                )
 
-                allLists.forEach { media ->
-                    val existing = mergedMap[media.id]
-                    if (existing == null) {
-                        mergedMap[media.id] = media
-                    } else {
-                        mergedMap[media.id] = existing.copy(
-                            isTrending = existing.isTrending || media.isTrending,
-                            isFeatured = existing.isFeatured || media.isFeatured,
-                            genres = (existing.genres + media.genres).distinct(),
-                        )
-                    }
-                }
-
-                if (mergedMap.isEmpty()) {
+                if (mergedList.isEmpty()) {
                     return@supervisorScope TmdbFetchResult.Failure(
                         firstError ?: "tmdb-proxy returned 0 results",
                     )
@@ -416,16 +451,16 @@ class TmdbRepository {
                         trending = trending,
                         topRatedMovies = topMovies,
                         popularMovies = popularMovies.ifEmpty {
-                            mergedMap.values.filter { it.type == MediaType.MOVIE }
+                            mergedList.filter { it.type == MediaType.MOVIE }
                         },
                         nowPlayingMovies = nowPlayingMovies,
                         popularTv = popularTv,
                         topRatedTv = topRatedTv.ifEmpty {
-                            mergedMap.values.filter { it.type == MediaType.TV }.sortedByDescending { it.rating }
+                            mergedList.filter { it.type == MediaType.TV }.sortedByDescending { it.rating }
                         },
                         genreMovies = genreMoviesMap,
                         genreTv = genreTvMap,
-                        mergedAll = mergedMap.values.toList(),
+                        mergedAll = mergedList,
                     ),
                 )
             }
@@ -433,6 +468,23 @@ class TmdbRepository {
             Log.w(TAG, "TMDB proxy fetch failed; falling back: ${e.message}", e)
             TmdbFetchResult.Failure(e.localizedMessage ?: "TMDB proxy request failed")
         }
+    }
+
+    private fun mergeItems(items: List<MediaItem>): List<MediaItem> {
+        val mergedMap = linkedMapOf<String, MediaItem>()
+        items.forEach { media ->
+            val existing = mergedMap[media.id]
+            if (existing == null) {
+                mergedMap[media.id] = media
+            } else {
+                mergedMap[media.id] = existing.copy(
+                    isTrending = existing.isTrending || media.isTrending,
+                    isFeatured = existing.isFeatured || media.isFeatured,
+                    genres = (existing.genres + media.genres).distinct(),
+                )
+            }
+        }
+        return mergedMap.values.toList()
     }
 
     suspend fun fetchCatalogPage(type: MediaType, page: Int): List<MediaItem> = withContext(Dispatchers.IO) {
@@ -572,8 +624,10 @@ class TmdbRepository {
         val rawTitle = (title ?: name).orEmpty().ifBlank { "Untitled" }
         val rawDate = releaseDate ?: firstAirDate ?: "2025"
         val year = rawDate.take(4).toIntOrNull() ?: 2025
-        val posterFull = posterPath?.takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w500$it" }.orEmpty()
-        val backdropFull = backdropPath?.takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w1280$it" }
+        val posterWidth = if (isLowSpecTv) "w342" else "w500"
+        val backdropWidth = if (isLowSpecTv) "w780" else "w1280"
+        val posterFull = posterPath?.takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/$posterWidth$it" }.orEmpty()
+        val backdropFull = backdropPath?.takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/$backdropWidth$it" }
             ?: posterFull
         val mappedGenres = genreIds.orEmpty().mapNotNull { TMDB_GENRES[it] }.distinct()
         val genreLabel = mappedGenres
