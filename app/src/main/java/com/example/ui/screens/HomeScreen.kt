@@ -62,10 +62,12 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.util.DeviceProfileDetector
 import com.example.R
 import com.example.ads.AdsterraBannerFormat
 import com.example.ads.SponsoredBannerSlot
@@ -106,6 +108,8 @@ fun HomeScreen(
     onDismissNotice: () -> Unit,
     onClearSnackbar: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val isLowRam = remember(context) { DeviceProfileDetector.detect(context).isLowRam }
     val snackbarHostState = remember { SnackbarHostState() }
     var focusedSectionId by remember { mutableStateOf<String?>(null) }
     var isGridView by remember { mutableStateOf(false) }
@@ -403,7 +407,7 @@ fun HomeScreen(
                                             )
                                         }
 
-                                        if (index == 1 || (index == 4 && sections.size >= 6)) {
+                                        if (index == 1 || (!isLowRam && index == 4 && sections.size >= 6)) {
                                             item(key = "home_ad_banner_$index") {
                                                 SponsoredBannerSlot(
                                                     format = AdsterraBannerFormat.BANNER_320X50,

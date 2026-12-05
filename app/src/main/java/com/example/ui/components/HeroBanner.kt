@@ -77,6 +77,8 @@ fun HeroBanner(
                 fallbackRes = media.localBackdropRes,
                 contentDescription = "${media.title} featured backdrop",
                 contentScale = ContentScale.Crop,
+                targetWidthPx = 780,
+                targetHeightPx = 439,
                 modifier = Modifier.fillMaxSize(),
             )
 

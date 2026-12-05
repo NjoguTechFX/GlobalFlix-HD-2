@@ -250,6 +250,8 @@ fun MediaPosterCard(
                     fallbackRes = media.localPosterRes,
                     contentDescription = "${media.title} poster",
                     contentScale = ContentScale.Crop,
+                    targetWidthPx = 300,
+                    targetHeightPx = 440,
                     modifier = Modifier.fillMaxSize(),
                 )
 

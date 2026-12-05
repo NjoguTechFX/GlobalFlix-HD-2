@@ -2,6 +2,8 @@ package com.example
 
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.content.Context
+import coil.Coil
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -12,8 +14,8 @@ class GlobalFlixApplication : Application(), ImageLoaderFactory {
 
     override fun newImageLoader(): ImageLoader {
         val profile = DeviceProfileDetector.detect(this)
-        val memoryPercent = if (profile.isLowSpecTv) 0.12 else 0.24
-        val diskBytes = if (profile.isLowSpecTv) 40L * 1024L * 1024L else 80L * 1024L * 1024L
+        val memoryPercent = if (profile.isLowRam) 0.10 else 0.20
+        val diskBytes = if (profile.isLowRam) 20L * 1024L * 1024L else 60L * 1024L * 1024L
 
         return ImageLoader.Builder(this)
             .memoryCache {
@@ -27,8 +29,8 @@ class GlobalFlixApplication : Application(), ImageLoaderFactory {
                     .maxSizeBytes(diskBytes)
                     .build()
             }
-            .allowRgb565(profile.isLowSpecTv)
-            .crossfade(!profile.isLowSpecTv)
+            .allowRgb565(profile.isLowRam)
+            .crossfade(!profile.isLowRam)
             .respectCacheHeaders(false)
             .build()
     }
@@ -37,7 +39,15 @@ class GlobalFlixApplication : Application(), ImageLoaderFactory {
         super.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             runCatching {
-                coil.Coil.imageLoader(this).memoryCache?.trimMemory(level)
+                Coil.imageLoader(this).memoryCache?.trimMemory(level)
+            }
+        }
+    }
+
+    companion object {
+        fun clearImageMemoryForPlayback(context: Context) {
+            runCatching {
+                Coil.imageLoader(context).memoryCache?.clear()
             }
         }
     }

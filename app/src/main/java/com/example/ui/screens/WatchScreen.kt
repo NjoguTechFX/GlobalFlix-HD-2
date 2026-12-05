@@ -39,9 +39,14 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,9 +73,14 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -90,6 +100,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -99,7 +111,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,6 +121,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -116,6 +132,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem as ExoMediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.example.GlobalFlixApplication
 import com.example.ads.AdsterraBannerFormat
 import com.example.ads.SponsoredBannerSlot
 import com.example.model.DEFAULT_STREAMING_SERVERS
@@ -132,7 +160,9 @@ import com.example.ui.theme.PlayerReadyGreen
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.YellowGold
+import com.example.util.DeviceProfileDetector
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 private enum class AudioBoostMode(val gainMb: Int, val shortLabel: String) {
     BOOST(1200, "+12dB"),
@@ -154,6 +184,12 @@ private enum class ServerAvailability {
     NOT_FOUND,
 }
 
+private data class ResolvedPhoneStream(
+    val url: String,
+    val referer: String,
+    val userAgent: String,
+)
+
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
@@ -173,8 +209,14 @@ fun WatchScreen(
     val context = LocalContext.current
     val view = LocalView.current
     val activity = remember(context) { context.findActivity() }
+    val isLowRam = remember(context) { DeviceProfileDetector.detect(context).isLowRam }
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+
+    // Release home-screen poster bitmaps immediately on playback entry so decoders have maximum headroom
+    LaunchedEffect(media.id) {
+        GlobalFlixApplication.clearImageMemoryForPlayback(context)
     }
 
     var selectedServerIndex by remember(media.id) { mutableIntStateOf(0) }
@@ -184,10 +226,16 @@ fun WatchScreen(
     var selectedEpisode by remember(media.id) { mutableIntStateOf(1) }
     var audioBoostMode by remember { mutableStateOf(AudioBoostMode.BOOST) }
     var reloadNonce by remember { mutableIntStateOf(0) }
-    var isPlayerLoading by remember(media.id, selectedServerIndex, selectedSeason, selectedEpisode) {
+    var resolvedStream by remember(media.id, selectedServerIndex, selectedSeason, selectedEpisode, reloadNonce) {
+        mutableStateOf<ResolvedPhoneStream?>(null)
+    }
+    var disableNativeForCurrentAttempt by remember(media.id, selectedServerIndex, selectedSeason, selectedEpisode, reloadNonce) {
+        mutableStateOf(false)
+    }
+    var isPlayerLoading by remember(media.id, selectedServerIndex, selectedSeason, selectedEpisode, reloadNonce) {
         mutableStateOf(true)
     }
-    var playerErrorMessage by remember(media.id, selectedServerIndex, selectedSeason, selectedEpisode) {
+    var playerErrorMessage by remember(media.id, selectedServerIndex, selectedSeason, selectedEpisode, reloadNonce) {
         mutableStateOf<String?>(null)
     }
 
@@ -391,56 +439,122 @@ fun WatchScreen(
         )
     }
 
+    LaunchedEffect(embedUrl, disableNativeForCurrentAttempt) {
+        if (!disableNativeForCurrentAttempt && isDirectStreamUrl(embedUrl)) {
+            resolvedStream = ResolvedPhoneStream(
+                url = embedUrl,
+                referer = embedUrl,
+                userAgent = PHONE_STREAM_USER_AGENT,
+            )
+            playerErrorMessage = null
+        }
+    }
+
     val isInWatchlist = watchlistIds.contains(media.id)
+    val usingNativeExo = resolvedStream != null && !disableNativeForCurrentAttempt
 
     val playerSlot = remember(media.tmdbId, selectedServerIndex, selectedSeason, selectedEpisode, reloadNonce) {
         movableContentOf<Modifier> { slotModifier ->
-            EmbedPlayerContainer(
-                embedUrl = embedUrl,
-                isLoading = isPlayerLoading,
-                errorMessage = playerErrorMessage,
-                isFullscreen = activeFullscreen,
-                exitCustomFullscreenSignal = exitHtmlCustomSignal,
-                onLoadingChange = { isPlayerLoading = it },
-                onErrorChange = { err ->
-                    if (err != null) handleServerUnavailable(err) else playerErrorMessage = null
-                },
-                onServerStatusDetected = { status, reason ->
-                    when (status) {
-                        ServerAvailability.READY -> {
-                            serverStatuses[selectedServerIndex] = ServerAvailability.READY
-                            if (serverNotice?.contains("Trying") == true) {
-                                serverNotice = "Source ready on ${DEFAULT_STREAMING_SERVERS[selectedServerIndex].label}"
-                            }
+            if (usingNativeExo && resolvedStream != null) {
+                PhoneExoPlayerWithHud(
+                    stream = resolvedStream!!,
+                    mediaTitle = media.title,
+                    serverLabel = DEFAULT_STREAMING_SERVERS[selectedServerIndex].label,
+                    isLowRam = isLowRam,
+                    isFullscreen = activeFullscreen,
+                    isLoading = isPlayerLoading,
+                    errorMessage = playerErrorMessage,
+                    onReady = {
+                        isPlayerLoading = false
+                        playerErrorMessage = null
+                        serverStatuses[selectedServerIndex] = ServerAvailability.READY
+                        if (serverNotice?.contains("Trying") == true) {
+                            serverNotice = "Native HD active on ${DEFAULT_STREAMING_SERVERS[selectedServerIndex].label}"
                         }
-                        ServerAvailability.NOT_FOUND -> handleServerUnavailable(reason)
-                        else -> {}
-                    }
-                },
-                onHtmlCustomFullscreenChanged = { active ->
-                    isHtmlCustomFullscreen = active
-                    if (active) {
-                        suppressAutoLandscape = false
-                        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                    } else if (!isFullscreenRequested) {
-                        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                    }
-                },
-                onToggleFullscreen = {
-                    if (activeFullscreen) exitFullscreen() else enterFullscreen()
-                },
-                onNextServer = {
-                    val nextIdx = (selectedServerIndex + 1) % DEFAULT_STREAMING_SERVERS.size
-                    selectedServerIndex = nextIdx
-                    playerErrorMessage = null
-                },
-                onRetry = {
-                    serverStatuses[selectedServerIndex] = ServerAvailability.CHECKING
-                    playerErrorMessage = null
-                    reloadNonce++
-                },
-                modifier = slotModifier,
-            )
+                    },
+                    onBuffering = { buffering ->
+                        isPlayerLoading = buffering
+                    },
+                    onFallbackToEmbed = { reason ->
+                        Log.w("WatchScreen", "Native ExoPlayer fallback to embed: $reason")
+                        disableNativeForCurrentAttempt = true
+                        resolvedStream = null
+                        isPlayerLoading = true
+                        playerErrorMessage = null
+                    },
+                    onToggleFullscreen = {
+                        if (activeFullscreen) exitFullscreen() else enterFullscreen()
+                    },
+                    onNextServer = {
+                        val nextIdx = (selectedServerIndex + 1) % DEFAULT_STREAMING_SERVERS.size
+                        selectedServerIndex = nextIdx
+                        playerErrorMessage = null
+                    },
+                    onRetry = {
+                        serverStatuses[selectedServerIndex] = ServerAvailability.CHECKING
+                        playerErrorMessage = null
+                        reloadNonce++
+                    },
+                    modifier = slotModifier,
+                )
+            } else {
+                EmbedPlayerContainer(
+                    embedUrl = embedUrl,
+                    isLowRam = isLowRam,
+                    captureDirectStream = !disableNativeForCurrentAttempt,
+                    isLoading = isPlayerLoading,
+                    errorMessage = playerErrorMessage,
+                    isFullscreen = activeFullscreen,
+                    exitCustomFullscreenSignal = exitHtmlCustomSignal,
+                    onStreamCaptured = { captured ->
+                        if (!disableNativeForCurrentAttempt && resolvedStream == null) {
+                            Log.i("WatchScreen", "Switching phone player to Native ExoPlayer: ${captured.url}")
+                            resolvedStream = captured
+                            isPlayerLoading = true
+                            playerErrorMessage = null
+                        }
+                    },
+                    onLoadingChange = { isPlayerLoading = it },
+                    onErrorChange = { err ->
+                        if (err != null) handleServerUnavailable(err) else playerErrorMessage = null
+                    },
+                    onServerStatusDetected = { status, reason ->
+                        when (status) {
+                            ServerAvailability.READY -> {
+                                serverStatuses[selectedServerIndex] = ServerAvailability.READY
+                                if (serverNotice?.contains("Trying") == true) {
+                                    serverNotice = "Source ready on ${DEFAULT_STREAMING_SERVERS[selectedServerIndex].label}"
+                                }
+                            }
+                            ServerAvailability.NOT_FOUND -> handleServerUnavailable(reason)
+                            else -> {}
+                        }
+                    },
+                    onHtmlCustomFullscreenChanged = { active ->
+                        isHtmlCustomFullscreen = active
+                        if (active) {
+                            suppressAutoLandscape = false
+                            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                        } else if (!isFullscreenRequested) {
+                            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                        }
+                    },
+                    onToggleFullscreen = {
+                        if (activeFullscreen) exitFullscreen() else enterFullscreen()
+                    },
+                    onNextServer = {
+                        val nextIdx = (selectedServerIndex + 1) % DEFAULT_STREAMING_SERVERS.size
+                        selectedServerIndex = nextIdx
+                        playerErrorMessage = null
+                    },
+                    onRetry = {
+                        serverStatuses[selectedServerIndex] = ServerAvailability.CHECKING
+                        playerErrorMessage = null
+                        reloadNonce++
+                    },
+                    modifier = slotModifier,
+                )
+            }
         }
     }
 
@@ -750,10 +864,12 @@ fun WatchScreen(
                 }
             }
 
-            SponsoredBannerSlot(
-                format = AdsterraBannerFormat.MREC_300X250,
-                testTag = "watch_synopsis_mrec_slot",
-            )
+            if (!isLowRam) {
+                SponsoredBannerSlot(
+                    format = AdsterraBannerFormat.MREC_300X250,
+                    testTag = "watch_synopsis_mrec_slot",
+                )
+            }
 
             Spacer(Modifier.height(10.dp))
 
@@ -775,14 +891,493 @@ fun WatchScreen(
     }
 }
 
+@OptIn(UnstableApi::class)
+@Composable
+private fun PhoneExoPlayerWithHud(
+    stream: ResolvedPhoneStream,
+    mediaTitle: String,
+    serverLabel: String,
+    isLowRam: Boolean,
+    isFullscreen: Boolean,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onReady: () -> Unit,
+    onBuffering: (Boolean) -> Unit,
+    onFallbackToEmbed: (String) -> Unit,
+    onToggleFullscreen: () -> Unit,
+    onNextServer: () -> Unit,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var showControls by remember { mutableStateOf(true) }
+    var interactionNonce by remember { mutableIntStateOf(0) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var positionMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+    var fillScreenAspect by remember { mutableStateOf(false) }
+
+    val exoPlayer = remember(stream.url, isLowRam) {
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                if (isLowRam) 10_000 else 15_000,
+                if (isLowRam) 25_000 else 35_000,
+                2_000,
+                4_000,
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
+        val headers = mutableMapOf<String, String>()
+        if (stream.referer.isNotBlank()) {
+            headers["Referer"] = stream.referer
+            val refUri = Uri.parse(stream.referer)
+            if (!refUri.scheme.isNullOrBlank() && !refUri.host.isNullOrBlank()) {
+                headers["Origin"] = "${refUri.scheme}://${refUri.host}"
+            }
+        }
+
+        val dataSourceFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(stream.userAgent.ifBlank { PHONE_STREAM_USER_AGENT })
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(12_000)
+            .setDefaultRequestProperties(headers)
+
+        ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .build()
+            .apply {
+                videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+                playWhenReady = true
+                setMediaItem(ExoMediaItem.fromUri(stream.url))
+                prepare()
+            }
+    }
+
+    LaunchedEffect(exoPlayer) {
+        while (true) {
+            isPlaying = exoPlayer.isPlaying
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration.coerceAtLeast(0L)
+            positionMs = pos
+            durationMs = dur
+            if (!isScrubbing && dur > 0L) {
+                scrubFraction = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            }
+            delay(400L)
+        }
+    }
+
+    LaunchedEffect(showControls, interactionNonce, isPlaying, isLoading) {
+        if (showControls && isPlaying && !isLoading && !isScrubbing) {
+            delay(4500L)
+            showControls = false
+        }
+    }
+
+    DisposableEffect(exoPlayer, lifecycleOwner) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> onBuffering(true)
+                    Player.STATE_READY -> onReady()
+                    Player.STATE_ENDED -> {
+                        onBuffering(false)
+                        showControls = true
+                    }
+                    else -> {}
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                onFallbackToEmbed(error.errorCodeName)
+            }
+        }
+        exoPlayer.addListener(listener)
+
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> exoPlayer.pause()
+                Lifecycle.Event.ON_RESUME -> if (exoPlayer.playWhenReady) exoPlayer.play()
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .background(PitchBlack)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {
+                showControls = !showControls
+                interactionNonce++
+            },
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    player = exoPlayer
+                    keepScreenOn = true
+                    resizeMode = if (fillScreenAspect) {
+                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    } else {
+                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                    setShutterBackgroundColor(android.graphics.Color.BLACK)
+                }
+            },
+            update = { view ->
+                if (view.player !== exoPlayer) {
+                    view.player = exoPlayer
+                }
+                val targetResize = if (fillScreenAspect) {
+                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                } else {
+                    AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
+                if (view.resizeMode != targetResize) {
+                    view.resizeMode = targetResize
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        if (isLoading && errorMessage == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(PitchBlack.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(color = CrimsonRed)
+                    Text(
+                        text = "Buffering hardware HD stream…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MutedSilver,
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showControls && errorMessage == null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Top gradient bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(PitchBlack.copy(alpha = 0.88f), Color.Transparent),
+                            ),
+                        )
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .background(PlayerReadyGreen, RoundedCornerShape(4.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "NATIVE HD",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PitchBlack,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        if (isFullscreen) {
+                            Text(
+                                text = mediaTitle,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = PureWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else {
+                            Text(
+                                text = serverLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MutedSilver,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Surface(
+                            onClick = { onFallbackToEmbed("User switched to embed player") },
+                            shape = RoundedCornerShape(8.dp),
+                            color = DeepCharcoal.copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, SubtleBorder),
+                        ) {
+                            Text(
+                                text = "Embed Mode",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = YellowGold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            )
+                        }
+
+                        if (isFullscreen) {
+                            IconButton(
+                                onClick = {
+                                    fillScreenAspect = !fillScreenAspect
+                                    interactionNonce++
+                                },
+                                modifier = Modifier
+                                    .background(PitchBlack.copy(alpha = 0.65f), CircleShape)
+                                    .size(38.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AspectRatio,
+                                    contentDescription = if (fillScreenAspect) "Fit video" else "Fill wide screen",
+                                    tint = if (fillScreenAspect) YellowGold else PureWhite,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = {
+                                onToggleFullscreen()
+                                interactionNonce++
+                            },
+                            modifier = Modifier
+                                .background(PitchBlack.copy(alpha = 0.7f), CircleShape)
+                                .minimumInteractiveComponentSize()
+                                .testTag("player_fullscreen_button"),
+                        ) {
+                            Icon(
+                                imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                contentDescription = if (isFullscreen) "Exit fullscreen" else "Fullscreen",
+                                tint = PureWhite,
+                            )
+                        }
+                    }
+                }
+
+                // Center playback controls (-15s / Play-Pause / +15s)
+                Row(
+                    modifier = Modifier.align(Alignment.Center),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    IconButton(
+                        onClick = {
+                            exoPlayer.seekTo((exoPlayer.currentPosition - 15_000L).coerceAtLeast(0L))
+                            interactionNonce++
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .background(PitchBlack.copy(alpha = 0.72f), CircleShape),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FastRewind,
+                            contentDescription = "Rewind 15 seconds",
+                            tint = PureWhite,
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            interactionNonce++
+                        },
+                        modifier = Modifier
+                            .size(60.dp)
+                            .background(CrimsonRed.copy(alpha = 0.92f), CircleShape),
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = PureWhite,
+                            modifier = Modifier.size(32.dp),
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            exoPlayer.seekTo((exoPlayer.currentPosition + 15_000L).coerceAtLeast(0L))
+                            interactionNonce++
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .background(PitchBlack.copy(alpha = 0.72f), CircleShape),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FastForward,
+                            contentDescription = "Forward 15 seconds",
+                            tint = PureWhite,
+                        )
+                    }
+                }
+
+                // Bottom seek scrubber & duration bar
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, PitchBlack.copy(alpha = 0.92f)),
+                            ),
+                        )
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Slider(
+                        value = scrubFraction.coerceIn(0f, 1f),
+                        onValueChange = { fraction ->
+                            isScrubbing = true
+                            scrubFraction = fraction
+                            interactionNonce++
+                        },
+                        onValueChangeFinished = {
+                            if (durationMs > 0L) {
+                                exoPlayer.seekTo((scrubFraction * durationMs).toLong().coerceIn(0L, durationMs))
+                            }
+                            isScrubbing = false
+                            interactionNonce++
+                        },
+                        enabled = durationMs > 0L,
+                        colors = SliderDefaults.colors(
+                            thumbColor = CrimsonRed,
+                            activeTrackColor = CrimsonRed,
+                            inactiveTrackColor = PureWhite.copy(alpha = 0.3f),
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(26.dp),
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val displayPos = if (isScrubbing && durationMs > 0L) {
+                            (scrubFraction * durationMs).toLong()
+                        } else {
+                            positionMs
+                        }
+                        Text(
+                            text = "${formatPhoneTimeMs(displayPos)} / ${formatPhoneTimeMs(durationMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PureWhite,
+                        )
+                        Text(
+                            text = if (isFullscreen) "Auto-Landscape Active" else "Rotate for Wide Fullscreen",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MutedSilver,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (errorMessage != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(PitchBlack.copy(alpha = 0.92f))
+                    .padding(20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.WarningAmber,
+                        contentDescription = null,
+                        tint = YellowGold,
+                        modifier = Modifier.size(34.dp),
+                    )
+                    Text(
+                        text = "Stream Unreachable ($errorMessage)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = PureWhite,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = onNextServer,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CrimsonRed,
+                                contentColor = PureWhite,
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.height(44.dp),
+                        ) {
+                            Text("Try Next Server", style = MaterialTheme.typography.labelLarge)
+                        }
+                        OutlinedButton(
+                            onClick = onRetry,
+                            border = BorderStroke(1.dp, SubtleBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = PureWhite),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.height(44.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Retry", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun EmbedPlayerContainer(
     embedUrl: String,
+    isLowRam: Boolean,
+    captureDirectStream: Boolean,
     isLoading: Boolean,
     errorMessage: String?,
     isFullscreen: Boolean,
     exitCustomFullscreenSignal: Int,
+    onStreamCaptured: (ResolvedPhoneStream) -> Unit,
     onLoadingChange: (Boolean) -> Unit,
     onErrorChange: (String?) -> Unit,
     onServerStatusDetected: (ServerAvailability, String?) -> Unit,
@@ -898,12 +1493,12 @@ private fun EmbedPlayerContainer(
                         domStorageEnabled = true
                         databaseEnabled = false
                         mediaPlaybackRequiresUserGesture = false
-                        cacheMode = WebSettings.LOAD_DEFAULT
+                        cacheMode = if (isLowRam) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
                         useWideViewPort = true
                         loadWithOverviewMode = true
                         allowContentAccess = true
                         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                        userAgentString = userAgentString?.replace("; wv", "") ?: userAgentString
+                        userAgentString = userAgentString?.replace("; wv", "") ?: PHONE_STREAM_USER_AGENT
                         setSupportMultipleWindows(true)
                         javaScriptCanOpenWindowsAutomatically = false
                     }
@@ -994,6 +1589,7 @@ private fun EmbedPlayerContainer(
                             view: WebView?,
                             request: WebResourceRequest?,
                         ): WebResourceResponse? {
+                            val url = request?.url?.toString().orEmpty()
                             val host = request?.url?.host?.lowercase().orEmpty()
                             if (host.endsWith(".local") || isKnownAdHost(host)) {
                                 return WebResourceResponse(
@@ -1004,6 +1600,19 @@ private fun EmbedPlayerContainer(
                                     emptyMap(),
                                     ByteArrayInputStream(ByteArray(0)),
                                 )
+                            }
+                            if (captureDirectStream && isDirectStreamUrl(url)) {
+                                val ref = request?.requestHeaders?.get("Referer") ?: embedUrl
+                                val ua = request?.requestHeaders?.get("User-Agent") ?: PHONE_STREAM_USER_AGENT
+                                view?.post {
+                                    onStreamCaptured(
+                                        ResolvedPhoneStream(
+                                            url = url,
+                                            referer = ref,
+                                            userAgent = ua,
+                                        ),
+                                    )
+                                }
                             }
                             return super.shouldInterceptRequest(view, request)
                         }
@@ -1087,7 +1696,7 @@ private fun EmbedPlayerContainer(
                 if (webViewRef === releasedView) {
                     webViewRef = null
                 }
-                safelyDestroyPlayerWebView(releasedView)
+                safelyDestroyPlayerWebView(releasedView, clearCache = isLowRam)
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -1213,11 +1822,14 @@ private fun EmbedPlayerContainer(
     }
 }
 
-private fun safelyDestroyPlayerWebView(webView: WebView?) {
+private fun safelyDestroyPlayerWebView(webView: WebView?, clearCache: Boolean = false) {
     if (webView == null) return
     runCatching {
         webView.stopLoading()
         webView.onPause()
+        if (clearCache) {
+            webView.clearCache(true)
+        }
         webView.clearHistory()
         webView.webChromeClient = null
         webView.webViewClient = WebViewClient()
@@ -1226,6 +1838,33 @@ private fun safelyDestroyPlayerWebView(webView: WebView?) {
         webView.destroy()
     }
 }
+
+private fun isDirectStreamUrl(url: String): Boolean {
+    if (!url.startsWith("http://") && !url.startsWith("https://")) return false
+    val lower = url.lowercase(Locale.US)
+    if (lower.endsWith(".ts") || lower.contains(".ts?") || lower.contains(".vtt") || lower.contains(".srt")) {
+        return false
+    }
+    return lower.contains(".m3u8") ||
+        lower.contains(".mpd") ||
+        lower.contains(".mp4")
+}
+
+private fun formatPhoneTimeMs(ms: Long): String {
+    if (ms <= 0L) return "00:00"
+    val totalSec = ms / 1000L
+    val hours = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (hours > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, mins, secs)
+    } else {
+        String.format(Locale.US, "%02d:%02d", mins, secs)
+    }
+}
+
+private const val PHONE_STREAM_USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
 private val PLAYER_DRM_SHIM_JS = """
     (function() {
