@@ -16,6 +16,11 @@ android {
     versionName = "1.0"
   }
 
+  buildFeatures {
+    compose = true
+    buildConfig = true
+  }
+
   signingConfigs {
     create("release") {
       val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"

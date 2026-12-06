@@ -62,6 +62,7 @@ data class TvUiState(
     val isLoadingMore: Boolean = false,
     val exhaustedSections: Set<String> = emptySet(),
     val toastMessage: String? = null,
+    val watchedItems: List<MediaItem> = emptyList(),
 ) {
     val allMovies: List<MediaItem>
         get() = allMedia.filter { it.type == MediaType.MOVIE }
@@ -167,10 +168,10 @@ data class TvUiState(
         }
 
         return buildList {
-            val topTen = trendingItems.distinctBy { it.id }.take(10)
-            if (topTen.isNotEmpty()) {
-                topTen.forEach { usedIds.add(it.id) }
-                add(TvMediaSection("home_top_10", "Top 10 Today", topTen, isTopTen = true, canLoadMore = false))
+            if (watchedItems.isNotEmpty()) {
+                val watchedRow = watchedItems.distinctBy { it.id }
+                watchedRow.forEach { usedIds.add(it.id) }
+                add(TvMediaSection("home_continue_watching", "Continue Watching", watchedRow))
             }
             val popMovies = prioritizeFresh(popularMovies)
             if (popMovies.isNotEmpty()) {
@@ -266,6 +267,7 @@ class TvViewModel(
     private val catalogRepository: SupabaseCatalogRepository,
     private val catalogCacheStore: CatalogCacheStore,
     private val watchlistStore: TvWatchlistStore,
+    private val watchedStore: TvWatchlistStore,
 ) : ViewModel() {
 
     private val _selectedTab = MutableStateFlow(TvNavTab.HOME)
@@ -314,6 +316,9 @@ class TvViewModel(
             searchQuery = query,
             watchlistIds = watchlistIds,
         )
+    }.combine(watchedStore.watchlistIds) { s, watchedIds ->
+        val watched = s.allMedia.filter { it.id in watchedIds }
+        s.copy(watchedItems = watched)
     }.combine(_liveTrending) { s, v -> s.copy(liveTrending = v) }
         .combine(_liveTopMovies) { s, v -> s.copy(liveTopMovies = v) }
         .combine(_livePopularMovies) { s, v -> s.copy(livePopularMovies = v) }
@@ -335,6 +340,12 @@ class TvViewModel(
             started = SharingStarted.WhileSubscribed(5000L),
             initialValue = TvUiState(),
         )
+
+    fun recordWatched(media: MediaItem) {
+        viewModelScope.launch {
+            watchedStore.toggle(media.id)
+        }
+    }
 
     init {
         viewModelScope.launch {

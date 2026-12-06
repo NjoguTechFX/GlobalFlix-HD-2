@@ -71,7 +71,8 @@ fun GlobalFlixTvApp() {
                         rawSupabaseAnonKey = BuildConfig.SUPABASE_ANON_KEY,
                     ),
                     catalogCacheStore = CatalogCacheStore(app),
-                    watchlistStore = TvWatchlistStore(app),
+                    watchlistStore = TvWatchlistStore(app, "globalflix_tv_watchlist"),
+                    watchedStore = TvWatchlistStore(app, "globalflix_tv_watched"),
                 )
             }
         },
@@ -197,6 +198,9 @@ fun GlobalFlixTvApp() {
             val episode = entry.arguments?.getInt("episode") ?: 1
             val media = viewModel.findMediaById(mediaId)
             if (media != null) {
+                LaunchedEffect(media.id) {
+                    viewModel.recordWatched(media)
+                }
                 val resolvedSeasons = tvSeasonsCache[media.tmdbId] ?: media.seasons
                 val resolvedMedia = remember(media, resolvedSeasons) {
                     media.copy(seasons = resolvedSeasons)
