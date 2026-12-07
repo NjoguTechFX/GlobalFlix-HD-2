@@ -71,8 +71,8 @@ fun GlobalFlixTvApp() {
                         rawSupabaseAnonKey = BuildConfig.SUPABASE_ANON_KEY,
                     ),
                     catalogCacheStore = CatalogCacheStore(app),
-                    watchlistStore = TvWatchlistStore(app, "globalflix_tv_watchlist"),
-                    watchedStore = TvWatchlistStore(app, "globalflix_tv_watched"),
+                    watchlistStore = TvWatchlistStore(app),
+                    watchedStore = TvWatchedStore(app),
                 )
             }
         },
@@ -101,8 +101,10 @@ fun GlobalFlixTvApp() {
                 onOpenSearch = { navController.navigate(ROUTE_TV_SEARCH) },
                 onRetryCatalog = { viewModel.refreshCatalog(isUserRetry = true) },
                 onPlayNow = { media ->
-                    val season = media.seasons.firstOrNull()?.seasonNumber ?: 1
-                    navController.navigate("tv_watch/${media.id}/$season/1")
+                    val resume = viewModel.getResumeProgress(media.id)
+                    val season = resume?.season ?: (media.seasons.firstOrNull()?.seasonNumber ?: 1)
+                    val episode = resume?.episode ?: 1
+                    navController.navigate("tv_watch/${media.id}/$season/$episode")
                 },
                 onOpenDetails = { media ->
                     navController.navigate("tv_details/${media.id}")
@@ -198,17 +200,39 @@ fun GlobalFlixTvApp() {
             val episode = entry.arguments?.getInt("episode") ?: 1
             val media = viewModel.findMediaById(mediaId)
             if (media != null) {
+                val resume = remember(media.id) { viewModel.getResumeProgress(media.id) }
                 LaunchedEffect(media.id) {
-                    viewModel.recordWatched(media)
+                    viewModel.recordWatchedProgress(
+                        media = media,
+                        positionMs = resume?.positionMs ?: 0L,
+                        durationMs = resume?.durationMs ?: 0L,
+                        season = season,
+                        episode = episode,
+                    )
                 }
                 val resolvedSeasons = tvSeasonsCache[media.tmdbId] ?: media.seasons
                 val resolvedMedia = remember(media, resolvedSeasons) {
                     media.copy(seasons = resolvedSeasons)
                 }
+                val shouldResumePos = if (resume != null && resume.season == season && resume.episode == episode) {
+                    resume.positionMs
+                } else {
+                    0L
+                }
                 TvPlayerScreen(
                     media = resolvedMedia,
                     initialSeason = season,
                     initialEpisode = episode,
+                    initialPositionMs = shouldResumePos,
+                    onProgressUpdate = { posMs, durMs, s, e ->
+                        viewModel.recordWatchedProgress(
+                            media = resolvedMedia,
+                            positionMs = posMs,
+                            durationMs = durMs,
+                            season = s,
+                            episode = e,
+                        )
+                    },
                     onBack = { navController.popBackStack() },
                 )
             }

@@ -66,6 +66,33 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "WatchedItem": {
+      "title": "WatchedItem",
+      "description": "A movie or TV series watched by an authenticated user with playback resume metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "mediaId": { "type": "string" },
+        "tmdbId": { "type": "integer" },
+        "title": { "type": "string" },
+        "mediaType": { "type": "string", "enum": ["movie", "tv"] },
+        "posterUrl": { "type": "string" },
+        "backdropUrl": { "type": "string" },
+        "rating": { "type": "number" },
+        "releaseYear": { "type": "integer" },
+        "genre": { "type": "string" },
+        "positionMs": { "type": "integer" },
+        "durationMs": { "type": "integer" },
+        "season": { "type": "integer" },
+        "episode": { "type": "integer" },
+        "watchedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "mediaId", "tmdbId", "title", "mediaType",
+        "posterUrl", "backdropUrl", "rating", "releaseYear", "genre",
+        "positionMs", "durationMs", "season", "episode", "watchedAt"
+      ]
     }
   },
   "firestore": {
@@ -74,6 +101,12 @@
         "$ref": "#/entities/WatchlistItem"
       },
       "description": "Per-user synced watchlist items scoped strictly to the authenticated user."
+    },
+    "/users/{userId}/watched/{mediaId}": {
+      "schema": {
+        "$ref": "#/entities/WatchedItem"
+      },
+      "description": "Per-user Continue Watching progress scoped strictly to the authenticated user."
     }
   }
 }

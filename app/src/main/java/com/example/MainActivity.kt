@@ -156,9 +156,16 @@ fun GlobalFlixApp() {
                 val mediaId = backStackEntry.arguments?.getString("mediaId").orEmpty()
                 val media = viewModel.findMediaById(mediaId)
                 if (media != null) {
+                    val resumeProgress = remember(media.id) { viewModel.getResumeProgress(media.id) }
                     LaunchedEffect(media.id) {
                         viewModel.loadTvSeasonsIfNeeded(media)
-                        viewModel.recordWatched(media)
+                        viewModel.recordWatchedProgress(
+                            media = media,
+                            positionMs = resumeProgress?.positionMs ?: 0L,
+                            durationMs = resumeProgress?.durationMs ?: 0L,
+                            season = resumeProgress?.season ?: (media.seasons.firstOrNull()?.seasonNumber ?: 1),
+                            episode = resumeProgress?.episode ?: 1,
+                        )
                     }
                     val resolvedSeasons = tvSeasonsCache[media.tmdbId] ?: media.seasons
                     val resolvedMedia = remember(media, resolvedSeasons) {
@@ -171,6 +178,18 @@ fun GlobalFlixApp() {
                         media = resolvedMedia,
                         relatedMedia = related,
                         watchlistIds = uiState.watchlistIds,
+                        initialSeason = resumeProgress?.season ?: (resolvedMedia.seasons.firstOrNull()?.seasonNumber ?: 1),
+                        initialEpisode = resumeProgress?.episode ?: 1,
+                        initialPositionMs = resumeProgress?.positionMs ?: 0L,
+                        onProgressUpdate = { posMs, durMs, seasonNum, epNum ->
+                            viewModel.recordWatchedProgress(
+                                media = resolvedMedia,
+                                positionMs = posMs,
+                                durationMs = durMs,
+                                season = seasonNum,
+                                episode = epNum,
+                            )
+                        },
                         onBack = { navController.popBackStack() },
                         onSelectRelated = { nextMedia ->
                             navController.navigate("watch/${nextMedia.id}") {

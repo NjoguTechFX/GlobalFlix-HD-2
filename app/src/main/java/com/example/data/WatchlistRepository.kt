@@ -111,12 +111,83 @@ class WatchlistRepository(
         }
     }
 
-    suspend fun recordWatchedMovie(userId: String, media: MediaItem): Result<Unit> {
+    fun observeWatched(userId: String): Flow<List<WatchedProgress>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Authenticated user mismatch for watched observation." }
+        val path = "users/$uid/watched"
+        emitAll(
+            db.collection("users")
+                .document(uid)
+                .collection("watched")
+                .orderBy("watchedAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .limit(25)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        val id = doc.getString("mediaId") ?: return@mapNotNull null
+                        val tmdbId = doc.getLong("tmdbId") ?: 0L
+                        val title = doc.getString("title") ?: "Untitled"
+                        val typeStr = doc.getString("mediaType") ?: "movie"
+                        val posterUrl = doc.getString("posterUrl") ?: ""
+                        val backdropUrl = doc.getString("backdropUrl").orEmpty().ifBlank { posterUrl }
+                        val rating = doc.getDouble("rating") ?: 0.0
+                        val releaseYear = doc.getLong("releaseYear")?.toInt() ?: 2024
+                        val genre = doc.getString("genre") ?: "Drama"
+                        val positionMs = doc.getLong("positionMs")?.coerceAtLeast(0L) ?: 0L
+                        val durationMs = doc.getLong("durationMs")?.coerceAtLeast(0L) ?: 0L
+                        val season = doc.getLong("season")?.toInt()?.coerceAtLeast(1) ?: 1
+                        val episode = doc.getLong("episode")?.toInt()?.coerceAtLeast(1) ?: 1
+                        val watchedAtMs = doc.getTimestamp("watchedAt")?.toDate()?.time ?: 0L
+                        val mediaType = com.example.model.MediaType.fromApi(typeStr)
+                        WatchedProgress(
+                            media = MediaItem(
+                                id = id,
+                                tmdbId = tmdbId,
+                                title = title,
+                                type = mediaType,
+                                posterUrl = posterUrl,
+                                backdropUrl = backdropUrl,
+                                rating = rating,
+                                releaseYear = releaseYear,
+                                genre = genre,
+                                description = title,
+                            ),
+                            positionMs = positionMs,
+                            durationMs = durationMs,
+                            season = season,
+                            episode = episode,
+                            watchedAtMs = watchedAtMs,
+                        )
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                },
+        )
+    }
+
+    suspend fun recordWatchedProgress(
+        userId: String,
+        media: MediaItem,
+        positionMs: Long = 0L,
+        durationMs: Long = 0L,
+        season: Int = 1,
+        episode: Int = 1,
+    ): Result<Unit> {
         val mediaId = media.id.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(128)
         val docPath = "users/$userId/watched/$mediaId"
         return try {
             val uid = requireUserId()
             check(uid == userId) { "Signed-in user changed; refusing cross-user write." }
+            require(mediaId.isNotBlank()) { "Media ID must not be blank" }
             val docRef = db.collection("users")
                 .document(uid)
                 .collection("watched")
@@ -130,9 +201,14 @@ class WatchlistRepository(
                 "title" to safeTitle,
                 "mediaType" to media.type.apiValue,
                 "posterUrl" to media.posterUrl.take(1000),
+                "backdropUrl" to media.backdropUrl.ifBlank { media.posterUrl }.take(1000),
                 "rating" to media.rating.coerceIn(0.0, 10.0),
                 "releaseYear" to media.releaseYear.coerceIn(1900, 2100).toLong(),
                 "genre" to media.genre.take(120),
+                "positionMs" to positionMs.coerceAtLeast(0L),
+                "durationMs" to durationMs.coerceAtLeast(0L),
+                "season" to season.coerceAtLeast(1),
+                "episode" to episode.coerceAtLeast(1),
                 "watchedAt" to FieldValue.serverTimestamp(),
             )
             docRef.set(payload).await()
@@ -145,3 +221,12 @@ class WatchlistRepository(
         }
     }
 }
+
+data class WatchedProgress(
+    val media: MediaItem,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val season: Int = 1,
+    val episode: Int = 1,
+    val watchedAtMs: Long = 0L,
+)

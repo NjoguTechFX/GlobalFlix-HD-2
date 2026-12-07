@@ -62,8 +62,11 @@ data class TvUiState(
     val isLoadingMore: Boolean = false,
     val exhaustedSections: Set<String> = emptySet(),
     val toastMessage: String? = null,
-    val watchedItems: List<MediaItem> = emptyList(),
+    val watchedProgress: List<TvWatchedProgress> = emptyList(),
 ) {
+    val watchedItems: List<MediaItem>
+        get() = watchedProgress.map { it.media }
+
     val allMovies: List<MediaItem>
         get() = allMedia.filter { it.type == MediaType.MOVIE }
 
@@ -217,8 +220,10 @@ data class TvUiState(
             }
         }
         return buildList {
-            val topTen = popularMovies.ifEmpty { topRatedMovies }.distinctBy { it.id }.take(10)
-            if (topTen.isNotEmpty()) add(TvMediaSection("movies_top_10", "Top 10 Movies Today", topTen, isTopTen = true))
+            val watchedMovies = watchedItems.filter { it.type == MediaType.MOVIE }.distinctBy { it.id }
+            if (watchedMovies.isNotEmpty()) {
+                add(TvMediaSection("movies_continue_watching", "Continue Watching", watchedMovies))
+            }
             if (popularMovies.isNotEmpty()) add(TvMediaSection("movies_popular", "Popular Blockbusters", popularMovies, canLoadMore = true))
             if (nowPlayingMovies.isNotEmpty()) add(TvMediaSection("movies_now_playing", "Now Playing & New Films", nowPlayingMovies, canLoadMore = true))
             if (topRatedMovies.isNotEmpty()) add(TvMediaSection("movies_top_rated", "Top Rated Cinema", topRatedMovies, canLoadMore = true))
@@ -240,8 +245,10 @@ data class TvUiState(
             }
         }
         return buildList {
-            val topTen = popularTvSeries.distinctBy { it.id }.take(10)
-            if (topTen.isNotEmpty()) add(TvMediaSection("tv_top_10", "Top 10 TV Series Today", topTen, isTopTen = true))
+            val watchedSeries = watchedItems.filter { it.type == MediaType.TV }.distinctBy { it.id }
+            if (watchedSeries.isNotEmpty()) {
+                add(TvMediaSection("tv_continue_watching", "Continue Watching", watchedSeries))
+            }
             if (popularTvSeries.isNotEmpty()) add(TvMediaSection("tv_popular", "Popular Series", popularTvSeries, canLoadMore = true))
             if (topRatedTvSeries.isNotEmpty()) add(TvMediaSection("tv_top_rated", "Critically Acclaimed Series", topRatedTvSeries, canLoadMore = true))
             StreamingGenre.entries.filter { it != StreamingGenre.ALL }.forEach { genre ->
@@ -267,7 +274,7 @@ class TvViewModel(
     private val catalogRepository: SupabaseCatalogRepository,
     private val catalogCacheStore: CatalogCacheStore,
     private val watchlistStore: TvWatchlistStore,
-    private val watchedStore: TvWatchlistStore,
+    private val watchedStore: TvWatchedStore,
 ) : ViewModel() {
 
     private val _selectedTab = MutableStateFlow(TvNavTab.HOME)
@@ -316,9 +323,8 @@ class TvViewModel(
             searchQuery = query,
             watchlistIds = watchlistIds,
         )
-    }.combine(watchedStore.watchlistIds) { s, watchedIds ->
-        val watched = s.allMedia.filter { it.id in watchedIds }
-        s.copy(watchedItems = watched)
+    }.combine(watchedStore.watchedProgress) { s, watched ->
+        s.copy(watchedProgress = watched)
     }.combine(_liveTrending) { s, v -> s.copy(liveTrending = v) }
         .combine(_liveTopMovies) { s, v -> s.copy(liveTopMovies = v) }
         .combine(_livePopularMovies) { s, v -> s.copy(livePopularMovies = v) }
@@ -341,9 +347,25 @@ class TvViewModel(
             initialValue = TvUiState(),
         )
 
-    fun recordWatched(media: MediaItem) {
+    fun getResumeProgress(mediaId: String): TvWatchedProgress? {
+        return uiState.value.watchedProgress.firstOrNull { it.media.id == mediaId }
+    }
+
+    fun recordWatchedProgress(
+        media: MediaItem,
+        positionMs: Long = 0L,
+        durationMs: Long = 0L,
+        season: Int = 1,
+        episode: Int = 1,
+    ) {
         viewModelScope.launch {
-            watchedStore.toggle(media.id)
+            watchedStore.upsertProgress(
+                media = media,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                season = season,
+                episode = episode,
+            )
         }
     }
 
@@ -407,7 +429,7 @@ class TvViewModel(
                         val fallback = catalogRepository.loadCatalog()
                         _catalogItems.value = fallback.items.distinctBy { it.id }
                         _catalogSource.value = fallback.source
-                        _statusNotice.value = "Offline preview catalog • Check connection"
+                        _statusNotice.value = "Live TMDB unavailable (${tmdbResult.reason.take(80)}) • Preview catalog active"
                     }
                     if (isUserRetry) _toastMessage.value = tmdbResult.reason.take(80)
                 }
@@ -583,6 +605,7 @@ class TvViewModel(
 
     fun findMediaById(mediaId: String): MediaItem? {
         return uiState.value.allMedia.firstOrNull { it.id == mediaId }
+            ?: uiState.value.watchedItems.firstOrNull { it.id == mediaId }
             ?: uiState.value.liveSearchResults.firstOrNull { it.id == mediaId }
             ?: FallbackCatalog.items.firstOrNull { it.id == mediaId }
     }

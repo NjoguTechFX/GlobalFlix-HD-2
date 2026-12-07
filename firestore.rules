@@ -83,5 +83,66 @@ service cloud.firestore {
 
       allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(mediaId);
     }
+
+    function isValidWatchedItem(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.userId.size() <= 128 &&
+             data.mediaId is string &&
+             data.mediaId.size() >= 1 &&
+             data.mediaId.size() <= 128 &&
+             data.tmdbId is int &&
+             data.tmdbId >= 0 &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 200 &&
+             data.mediaType in ['movie', 'tv'] &&
+             data.posterUrl is string &&
+             data.posterUrl.size() <= 1000 &&
+             data.backdropUrl is string &&
+             data.backdropUrl.size() <= 1000 &&
+             data.rating is number &&
+             data.rating >= 0 &&
+             data.rating <= 10 &&
+             data.releaseYear is int &&
+             data.releaseYear >= 1900 &&
+             data.releaseYear <= 2100 &&
+             data.genre is string &&
+             data.genre.size() <= 120 &&
+             data.positionMs is int &&
+             data.positionMs >= 0 &&
+             data.durationMs is int &&
+             data.durationMs >= 0 &&
+             data.season is int &&
+             data.season >= 1 &&
+             data.episode is int &&
+             data.episode >= 1 &&
+             data.watchedAt is timestamp &&
+             data.watchedAt <= request.time;
+    }
+
+    match /users/{userId}/watched/{mediaId} {
+      allow list: if isSignedIn() && request.auth.uid == userId;
+      allow get: if isSignedIn() && request.auth.uid == userId && isValidId(mediaId);
+
+      allow create, update: if isSignedIn() &&
+                               request.auth.uid == userId &&
+                               isValidId(mediaId) &&
+                               incoming().userId == request.auth.uid &&
+                               incoming().mediaId == mediaId &&
+                               incoming().keys().hasAll([
+                                 'userId', 'mediaId', 'tmdbId', 'title', 'mediaType',
+                                 'posterUrl', 'backdropUrl', 'rating', 'releaseYear', 'genre',
+                                 'positionMs', 'durationMs', 'season', 'episode', 'watchedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'userId', 'mediaId', 'tmdbId', 'title', 'mediaType',
+                                 'posterUrl', 'backdropUrl', 'rating', 'releaseYear', 'genre',
+                                 'positionMs', 'durationMs', 'season', 'episode', 'watchedAt'
+                               ]) &&
+                               isValidWatchedItem(incoming());
+
+      allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(mediaId);
+    }
   }
 }

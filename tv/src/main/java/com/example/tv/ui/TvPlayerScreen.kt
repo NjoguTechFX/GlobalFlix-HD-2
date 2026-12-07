@@ -151,6 +151,8 @@ fun TvPlayerScreen(
     media: MediaItem,
     initialSeason: Int,
     initialEpisode: Int,
+    initialPositionMs: Long = 0L,
+    onProgressUpdate: (positionMs: Long, durationMs: Long, season: Int, episode: Int) -> Unit = { _, _, _, _ -> },
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -361,10 +363,17 @@ fun TvPlayerScreen(
             },
     ) {
         val activeDirect = resolvedStream
+        val shouldApplyResumeSeek = remember(media.id, currentSeason, currentEpisode) {
+            currentSeason == initialSeason && currentEpisode == initialEpisode && initialPositionMs > 5_000L
+        }
         if (usingNativeExo && activeDirect != null) {
             // Native Hardware ExoPlayer (reclaims ~150-250 MB Chromium WebView RAM on 2 GB RAM TVs)
             TvExoPlayerSurface(
                 stream = activeDirect,
+                initialPositionMs = if (shouldApplyResumeSeek) initialPositionMs else 0L,
+                onProgressChanged = { posMs, durMs ->
+                    onProgressUpdate(posMs, durMs, currentSeason, currentEpisode)
+                },
                 onReady = {
                     playerLoading = false
                     playerError = null
@@ -695,6 +704,8 @@ fun TvPlayerScreen(
 @Composable
 private fun TvExoPlayerSurface(
     stream: ResolvedDirectStream,
+    initialPositionMs: Long = 0L,
+    onProgressChanged: (Long, Long) -> Unit = { _, _ -> },
     onReady: () -> Unit,
     onBuffering: (Boolean) -> Unit,
     onPlaybackStateUpdate: (Boolean, Long, Long) -> Unit,
@@ -704,6 +715,7 @@ private fun TvExoPlayerSurface(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    var didSeekInitial by remember(stream.url, initialPositionMs) { mutableStateOf(false) }
 
     val exoPlayer = remember(stream.url) {
         // Strict low-RAM LoadControl tuned for 2 GB RAM Smart TVs
@@ -755,12 +767,16 @@ private fun TvExoPlayerSurface(
                 exoPlayer.seekTo(target)
             },
         )
+        var tickCount = 0
         while (true) {
-            onPlaybackStateUpdate(
-                exoPlayer.isPlaying,
-                exoPlayer.currentPosition.coerceAtLeast(0L),
-                exoPlayer.duration.coerceAtLeast(0L),
-            )
+            val playing = exoPlayer.isPlaying
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration.coerceAtLeast(0L)
+            onPlaybackStateUpdate(playing, pos, dur)
+            tickCount++
+            if (playing && pos > 0L && tickCount % 20 == 0) {
+                onProgressChanged(pos, dur)
+            }
             delay(500L)
         }
     }
@@ -770,8 +786,20 @@ private fun TvExoPlayerSurface(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 when (playbackState) {
                     Player.STATE_BUFFERING -> onBuffering(true)
-                    Player.STATE_READY -> onReady()
-                    Player.STATE_ENDED -> onBuffering(false)
+                    Player.STATE_READY -> {
+                        if (!didSeekInitial && initialPositionMs > 5_000L) {
+                            didSeekInitial = true
+                            val dur = exoPlayer.duration.coerceAtLeast(0L)
+                            if (dur == 0L || initialPositionMs < dur - 10_000L) {
+                                exoPlayer.seekTo(initialPositionMs)
+                            }
+                        }
+                        onReady()
+                    }
+                    Player.STATE_ENDED -> {
+                        onBuffering(false)
+                        onProgressChanged(exoPlayer.currentPosition.coerceAtLeast(0L), exoPlayer.duration.coerceAtLeast(0L))
+                    }
                     else -> {}
                 }
             }
@@ -784,7 +812,12 @@ private fun TvExoPlayerSurface(
 
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> exoPlayer.pause()
+                Lifecycle.Event.ON_PAUSE -> {
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    val dur = exoPlayer.duration.coerceAtLeast(0L)
+                    if (pos > 0L) onProgressChanged(pos, dur)
+                    exoPlayer.pause()
+                }
                 Lifecycle.Event.ON_RESUME -> exoPlayer.play()
                 else -> {}
             }
@@ -792,6 +825,9 @@ private fun TvExoPlayerSurface(
         lifecycleOwner.lifecycle.addObserver(observer)
 
         onDispose {
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration.coerceAtLeast(0L)
+            if (pos > 0L) onProgressChanged(pos, dur)
             lifecycleOwner.lifecycle.removeObserver(observer)
             exoPlayer.removeListener(playerListener)
             exoPlayer.release()

@@ -201,6 +201,10 @@ fun WatchScreen(
     media: MediaItem,
     relatedMedia: List<MediaItem>,
     watchlistIds: Set<String>,
+    initialSeason: Int = 1,
+    initialEpisode: Int = 1,
+    initialPositionMs: Long = 0L,
+    onProgressUpdate: (positionMs: Long, durationMs: Long, season: Int, episode: Int) -> Unit = { _, _, _, _ -> },
     onBack: () -> Unit,
     onSelectRelated: (MediaItem) -> Unit,
     onSeasonSelectedForEpisodes: (Int) -> Unit = {},
@@ -221,9 +225,11 @@ fun WatchScreen(
 
     var selectedServerIndex by remember(media.id) { mutableIntStateOf(0) }
     var selectedSeason by remember(media.id) {
-        mutableIntStateOf(media.seasons.firstOrNull()?.seasonNumber ?: 1)
+        mutableIntStateOf(initialSeason.coerceAtLeast(media.seasons.firstOrNull()?.seasonNumber ?: 1))
     }
-    var selectedEpisode by remember(media.id) { mutableIntStateOf(1) }
+    var selectedEpisode by remember(media.id) {
+        mutableIntStateOf(initialEpisode.coerceAtLeast(1))
+    }
     var audioBoostMode by remember { mutableStateOf(AudioBoostMode.BOOST) }
     var reloadNonce by remember { mutableIntStateOf(0) }
     var resolvedStream by remember(media.id, selectedServerIndex, selectedSeason, selectedEpisode, reloadNonce) {
@@ -452,6 +458,9 @@ fun WatchScreen(
 
     val isInWatchlist = watchlistIds.contains(media.id)
     val usingNativeExo = resolvedStream != null && !disableNativeForCurrentAttempt
+    val shouldApplyResumeSeek = remember(media.id, selectedSeason, selectedEpisode) {
+        selectedSeason == initialSeason && selectedEpisode == initialEpisode && initialPositionMs > 5_000L
+    }
 
     val playerSlot = remember(media.tmdbId, selectedServerIndex, selectedSeason, selectedEpisode, reloadNonce) {
         movableContentOf<Modifier> { slotModifier ->
@@ -464,6 +473,10 @@ fun WatchScreen(
                     isFullscreen = activeFullscreen,
                     isLoading = isPlayerLoading,
                     errorMessage = playerErrorMessage,
+                    initialPositionMs = if (shouldApplyResumeSeek) initialPositionMs else 0L,
+                    onProgressChanged = { posMs, durMs ->
+                        onProgressUpdate(posMs, durMs, selectedSeason, selectedEpisode)
+                    },
                     onReady = {
                         isPlayerLoading = false
                         playerErrorMessage = null
@@ -901,6 +914,8 @@ private fun PhoneExoPlayerWithHud(
     isFullscreen: Boolean,
     isLoading: Boolean,
     errorMessage: String?,
+    initialPositionMs: Long = 0L,
+    onProgressChanged: (Long, Long) -> Unit = { _, _ -> },
     onReady: () -> Unit,
     onBuffering: (Boolean) -> Unit,
     onFallbackToEmbed: (String) -> Unit,
@@ -920,6 +935,7 @@ private fun PhoneExoPlayerWithHud(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
     var fillScreenAspect by remember { mutableStateOf(false) }
+    var didSeekInitial by remember(stream.url, initialPositionMs) { mutableStateOf(false) }
 
     val exoPlayer = remember(stream.url, isLowRam) {
         val loadControl = DefaultLoadControl.Builder()
@@ -961,6 +977,7 @@ private fun PhoneExoPlayerWithHud(
     }
 
     LaunchedEffect(exoPlayer) {
+        var tickCount = 0
         while (true) {
             isPlaying = exoPlayer.isPlaying
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -969,6 +986,10 @@ private fun PhoneExoPlayerWithHud(
             durationMs = dur
             if (!isScrubbing && dur > 0L) {
                 scrubFraction = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            }
+            tickCount++
+            if (exoPlayer.isPlaying && pos > 0L && tickCount % 25 == 0) {
+                onProgressChanged(pos, dur)
             }
             delay(400L)
         }
@@ -986,10 +1007,20 @@ private fun PhoneExoPlayerWithHud(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 when (playbackState) {
                     Player.STATE_BUFFERING -> onBuffering(true)
-                    Player.STATE_READY -> onReady()
+                    Player.STATE_READY -> {
+                        if (!didSeekInitial && initialPositionMs > 5_000L) {
+                            didSeekInitial = true
+                            val dur = exoPlayer.duration.coerceAtLeast(0L)
+                            if (dur == 0L || initialPositionMs < dur - 10_000L) {
+                                exoPlayer.seekTo(initialPositionMs)
+                            }
+                        }
+                        onReady()
+                    }
                     Player.STATE_ENDED -> {
                         onBuffering(false)
                         showControls = true
+                        onProgressChanged(exoPlayer.currentPosition.coerceAtLeast(0L), exoPlayer.duration.coerceAtLeast(0L))
                     }
                     else -> {}
                 }
@@ -1003,7 +1034,12 @@ private fun PhoneExoPlayerWithHud(
 
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> exoPlayer.pause()
+                Lifecycle.Event.ON_PAUSE -> {
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    val dur = exoPlayer.duration.coerceAtLeast(0L)
+                    if (pos > 0L) onProgressChanged(pos, dur)
+                    exoPlayer.pause()
+                }
                 Lifecycle.Event.ON_RESUME -> if (exoPlayer.playWhenReady) exoPlayer.play()
                 else -> {}
             }
@@ -1011,6 +1047,9 @@ private fun PhoneExoPlayerWithHud(
         lifecycleOwner.lifecycle.addObserver(observer)
 
         onDispose {
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration.coerceAtLeast(0L)
+            if (pos > 0L) onProgressChanged(pos, dur)
             lifecycleOwner.lifecycle.removeObserver(observer)
             exoPlayer.removeListener(listener)
             exoPlayer.release()

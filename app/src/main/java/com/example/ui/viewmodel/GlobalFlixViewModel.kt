@@ -10,6 +10,7 @@ import com.example.data.SupabaseCatalogRepository
 import com.example.data.TmdbCatalogBundle
 import com.example.data.TmdbFetchResult
 import com.example.data.TmdbRepository
+import com.example.data.WatchedProgress
 import com.example.data.WatchlistRepository
 import com.example.model.MediaItem
 import com.example.model.MediaType
@@ -76,9 +77,11 @@ data class GlobalFlixUiState(
     val isLoadingMore: Boolean = false,
     val exhaustedSections: Set<String> = emptySet(),
     val snackbarMessage: String? = null,
-    val watchedItems: List<MediaItem> = emptyList(),
+    val watchedProgress: List<WatchedProgress> = emptyList(),
     val isSignedIn: Boolean = false,
 ) {
+    val watchedItems: List<MediaItem>
+        get() = if (isSignedIn) watchedProgress.map { it.media } else emptyList()
     val allMovies: List<MediaItem>
         get() = allMedia.filter { it.type == MediaType.MOVIE }
 
@@ -235,16 +238,10 @@ data class GlobalFlixUiState(
         }
 
         return buildList {
-            if (watchedItems.isNotEmpty()) {
+            if (isSignedIn && watchedItems.isNotEmpty()) {
                 val watchedRow = watchedItems.distinctBy { it.id }
                 watchedRow.forEach { usedIds.add(it.id) }
                 add(MediaSection("home_continue_watching", "Continue Watching", watchedRow))
-            }
-
-            val topTen = trendingItems.distinctBy { it.id }.filter { it.id !in usedIds }.take(10)
-            if (topTen.isNotEmpty()) {
-                topTen.forEach { usedIds.add(it.id) }
-                add(MediaSection("home_top_10", "Top 10 Today", topTen, isTopTen = true, canLoadMore = false))
             }
 
             val orderedPopularMovies = prioritizeFresh(popularMovies)
@@ -319,10 +316,12 @@ data class GlobalFlixUiState(
         }
 
         return buildList {
-            val topTenMovies = popularMovies.ifEmpty { topRatedMovies }.distinctBy { it.id }.take(10)
-            if (topTenMovies.isNotEmpty()) {
-                topTenMovies.forEach { usedIds.add(it.id) }
-                add(MediaSection("movies_top_10", "Top 10 Movies Today", topTenMovies, isTopTen = true, canLoadMore = false))
+            if (isSignedIn) {
+                val watchedMovies = watchedItems.filter { it.type == MediaType.MOVIE }.distinctBy { it.id }
+                if (watchedMovies.isNotEmpty()) {
+                    watchedMovies.forEach { usedIds.add(it.id) }
+                    add(MediaSection("movies_continue_watching", "Continue Watching", watchedMovies))
+                }
             }
 
             val orderedPopular = prioritizeFresh(popularMovies)
@@ -382,10 +381,12 @@ data class GlobalFlixUiState(
         }
 
         return buildList {
-            val topTenTv = popularTvSeries.distinctBy { it.id }.take(10)
-            if (topTenTv.isNotEmpty()) {
-                topTenTv.forEach { usedIds.add(it.id) }
-                add(MediaSection("tv_top_10", "Top 10 TV Series Today", topTenTv, isTopTen = true, canLoadMore = false))
+            if (isSignedIn) {
+                val watchedSeries = watchedItems.filter { it.type == MediaType.TV }.distinctBy { it.id }
+                if (watchedSeries.isNotEmpty()) {
+                    watchedSeries.forEach { usedIds.add(it.id) }
+                    add(MediaSection("tv_continue_watching", "Continue Watching", watchedSeries))
+                }
             }
 
             val orderedPopularTv = prioritizeFresh(popularTvSeries)
@@ -435,7 +436,7 @@ class GlobalFlixViewModel(
     private val _selectedGenre = MutableStateFlow(StreamingGenre.ALL)
     private val _searchQuery = MutableStateFlow("")
     private val _guestWatchlistIds = MutableStateFlow<Set<String>>(emptySet())
-    private val _watchedItems = MutableStateFlow<List<MediaItem>>(emptyList())
+    private val _watchedProgress = MutableStateFlow<List<WatchedProgress>>(emptyList())
     private val _catalogItems = MutableStateFlow(FallbackCatalog.items)
     private val _liveTrending = MutableStateFlow<List<MediaItem>>(emptyList())
     private val _liveTopMovies = MutableStateFlow<List<MediaItem>>(emptyList())
@@ -514,8 +515,8 @@ class GlobalFlixViewModel(
             },
             isSignedIn = !currentUserId.isNullOrBlank(),
         )
-    }.combine(_watchedItems) { state, watched ->
-        state.copy(watchedItems = watched)
+    }.combine(_watchedProgress) { state, watched ->
+        state.copy(watchedProgress = watched)
     }.combine(_guestWatchlistIds) { state, guestIds ->
         if (state.isSignedIn) state else state.copy(watchlistIds = guestIds)
     }.combine(_liveTrending) { state, trending ->
@@ -559,40 +560,18 @@ class GlobalFlixViewModel(
     )
 
     init {
-        viewModelScope.launch {
-            if (!currentUserId.isNullOrBlank() && watchlistRepository != null) {
-                runCatching {
-                    val db = com.google.firebase.firestore.FirebaseFirestore.getInstance()
-                    db.collection("users").document(currentUserId).collection("watched")
-                        .addSnapshotListener { snapshot, _ ->
-                            if (snapshot != null) {
-                                val items = snapshot.documents.mapNotNull { doc ->
-                                    val id = doc.getString("mediaId") ?: return@mapNotNull null
-                                    val title = doc.getString("title") ?: "Untitled"
-                                    val typeStr = doc.getString("mediaType") ?: "movie"
-                                    val posterUrl = doc.getString("posterUrl") ?: ""
-                                    val rating = doc.getDouble("rating") ?: 0.0
-                                    val releaseYear = doc.getLong("releaseYear")?.toInt() ?: 2024
-                                    val genre = doc.getString("genre") ?: "Drama"
-                                    val tmdbId = doc.getLong("tmdbId") ?: 0L
-                                    MediaItem(
-                                        id = id,
-                                        tmdbId = tmdbId,
-                                        title = title,
-                                        type = if (typeStr == "tv") MediaType.TV else MediaType.MOVIE,
-                                        posterUrl = posterUrl,
-                                        backdropUrl = posterUrl,
-                                        rating = rating,
-                                        releaseYear = releaseYear,
-                                        genre = genre,
-                                        description = title,
-                                    )
-                                }
-                                _watchedItems.value = items
-                            }
-                        }
-                }
+        if (!currentUserId.isNullOrBlank() && watchlistRepository != null) {
+            viewModelScope.launch {
+                watchlistRepository.observeWatched(currentUserId)
+                    .catch { error ->
+                        Log.w(TAG, "Error observing watched progress", error)
+                    }
+                    .collect { items ->
+                        _watchedProgress.value = items
+                    }
             }
+        }
+        viewModelScope.launch {
             val cached = catalogCacheStore?.load()
             if (cached != null) {
                 applyLiveBundle(cached, preserveGenreMaps = false)
@@ -601,15 +580,40 @@ class GlobalFlixViewModel(
         }
     }
 
-    fun recordWatched(media: MediaItem) {
-        val uid = currentUserId
-        if (!uid.isNullOrBlank() && watchlistRepository != null) {
-            viewModelScope.launch {
-                watchlistRepository.recordWatchedMovie(uid, media)
-            }
+    fun getResumeProgress(mediaId: String): WatchedProgress? {
+        if (currentUserId.isNullOrBlank()) return null
+        return _watchedProgress.value.firstOrNull { it.media.id == mediaId }
+    }
+
+    fun recordWatchedProgress(
+        media: MediaItem,
+        positionMs: Long = 0L,
+        durationMs: Long = 0L,
+        season: Int = 1,
+        episode: Int = 1,
+    ) {
+        val uid = currentUserId?.takeIf { it.isNotBlank() } ?: return
+        val repo = watchlistRepository ?: return
+        val progress = WatchedProgress(
+            media = media,
+            positionMs = positionMs.coerceAtLeast(0L),
+            durationMs = durationMs.coerceAtLeast(0L),
+            season = season.coerceAtLeast(1),
+            episode = episode.coerceAtLeast(1),
+            watchedAtMs = System.currentTimeMillis(),
+        )
+        _watchedProgress.update { current ->
+            (listOf(progress) + current.filter { it.media.id != media.id }).take(25)
         }
-        _watchedItems.update { current ->
-            (listOf(media) + current.filter { it.id != media.id }).take(20)
+        viewModelScope.launch {
+            repo.recordWatchedProgress(
+                userId = uid,
+                media = media,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                season = season,
+                episode = episode,
+            )
         }
     }
 
@@ -955,6 +959,7 @@ class GlobalFlixViewModel(
 
     fun findMediaById(mediaId: String): MediaItem? {
         return uiState.value.allMedia.firstOrNull { it.id == mediaId }
+            ?: uiState.value.watchedItems.firstOrNull { it.id == mediaId }
             ?: uiState.value.liveSearchResults.firstOrNull { it.id == mediaId }
             ?: FallbackCatalog.items.firstOrNull { it.id == mediaId }
     }
