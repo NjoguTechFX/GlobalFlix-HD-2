@@ -430,24 +430,25 @@ fun TvPlayerScreen(
             )
         }
 
-        if (playerLoading && playerError == null) {
+        if (usingNativeExo && playerLoading && !exoIsPlaying && playerError == null) {
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(PitchBlack.copy(alpha = 0.55f)),
-                contentAlignment = Alignment.Center,
+                    .align(Alignment.Center)
+                    .background(DeepCharcoal.copy(alpha = 0.82f), RoundedCornerShape(14.dp))
+                    .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    CircularProgressIndicator(color = CrimsonRed)
+                    CircularProgressIndicator(
+                        color = CrimsonRed,
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.5.dp,
+                    )
                     Text(
-                        text = if (usingNativeExo) {
-                            "Buffering hardware stream…"
-                        } else {
-                            "Resolving stream on ${DEFAULT_STREAMING_SERVERS[selectedServerIndex].label}…"
-                        },
+                        text = "Buffering hardware stream…",
                         style = MaterialTheme.typography.titleMedium,
                         color = PureWhite,
                     )
@@ -773,6 +774,9 @@ private fun TvExoPlayerSurface(
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             val dur = exoPlayer.duration.coerceAtLeast(0L)
             onPlaybackStateUpdate(playing, pos, dur)
+            if (playing) {
+                onReady()
+            }
             tickCount++
             if (playing && pos > 0L && tickCount % 20 == 0) {
                 onProgressChanged(pos, dur)
@@ -783,9 +787,15 @@ private fun TvExoPlayerSurface(
 
     DisposableEffect(exoPlayer, lifecycleOwner) {
         val playerListener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) {
+                    onReady()
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 when (playbackState) {
-                    Player.STATE_BUFFERING -> onBuffering(true)
+                    Player.STATE_BUFFERING -> if (!exoPlayer.isPlaying) onBuffering(true)
                     Player.STATE_READY -> {
                         if (!didSeekInitial && initialPositionMs > 5_000L) {
                             didSeekInitial = true
@@ -869,7 +879,7 @@ private fun TvSingleWebViewPlayer(
     var hasRevealedPlayer by remember(embedUrl, reloadNonce) { mutableStateOf(false) }
 
     LaunchedEffect(embedUrl, reloadNonce) {
-        delay(4500L)
+        delay(1500L)
         if (!hasRevealedPlayer) {
             hasRevealedPlayer = true
             onLoadingChange(false)
@@ -936,7 +946,7 @@ private fun TvSingleWebViewPlayer(
                 }
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                        if (newProgress >= 65 && !hasRevealedPlayer) {
+                        if (newProgress >= 35 && !hasRevealedPlayer) {
                             hasRevealedPlayer = true
                             onLoadingChange(false)
                         }

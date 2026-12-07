@@ -535,6 +535,7 @@ fun WatchScreen(
                         when (status) {
                             ServerAvailability.READY -> {
                                 serverStatuses[selectedServerIndex] = ServerAvailability.READY
+                                isPlayerLoading = false
                                 if (serverNotice?.contains("Trying") == true) {
                                     serverNotice = "Source ready on ${DEFAULT_STREAMING_SERVERS[selectedServerIndex].label}"
                                 }
@@ -979,7 +980,11 @@ private fun PhoneExoPlayerWithHud(
     LaunchedEffect(exoPlayer) {
         var tickCount = 0
         while (true) {
-            isPlaying = exoPlayer.isPlaying
+            val playing = exoPlayer.isPlaying
+            isPlaying = playing
+            if (playing && isLoading) {
+                onReady()
+            }
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             val dur = exoPlayer.duration.coerceAtLeast(0L)
             positionMs = pos
@@ -988,7 +993,7 @@ private fun PhoneExoPlayerWithHud(
                 scrubFraction = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
             }
             tickCount++
-            if (exoPlayer.isPlaying && pos > 0L && tickCount % 25 == 0) {
+            if (playing && pos > 0L && tickCount % 25 == 0) {
                 onProgressChanged(pos, dur)
             }
             delay(400L)
@@ -1004,9 +1009,16 @@ private fun PhoneExoPlayerWithHud(
 
     DisposableEffect(exoPlayer, lifecycleOwner) {
         val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlayingNow: Boolean) {
+                isPlaying = isPlayingNow
+                if (isPlayingNow) {
+                    onReady()
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 when (playbackState) {
-                    Player.STATE_BUFFERING -> onBuffering(true)
+                    Player.STATE_BUFFERING -> if (!exoPlayer.isPlaying) onBuffering(true)
                     Player.STATE_READY -> {
                         if (!didSeekInitial && initialPositionMs > 5_000L) {
                             didSeekInitial = true
@@ -1097,22 +1109,27 @@ private fun PhoneExoPlayerWithHud(
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (isLoading && errorMessage == null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(PitchBlack.copy(alpha = 0.55f)),
-                contentAlignment = Alignment.Center,
+        if (isLoading && !isPlaying && errorMessage == null) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = DeepCharcoal.copy(alpha = 0.82f),
+                border = BorderStroke(1.dp, SubtleBorder),
+                modifier = Modifier.align(Alignment.Center),
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    CircularProgressIndicator(color = CrimsonRed)
+                    CircularProgressIndicator(
+                        color = CrimsonRed,
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.5.dp,
+                    )
                     Text(
-                        text = "Buffering hardware HD stream…",
+                        text = "Buffering HD stream…",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MutedSilver,
+                        color = PureWhite,
                     )
                 }
             }
@@ -1438,7 +1455,7 @@ private fun EmbedPlayerContainer(
 
     LaunchedEffect(embedUrl, isLoading) {
         if (isLoading && !hasRevealedPlayer) {
-            delay(4500L)
+            delay(1500L)
             hasRevealedPlayer = true
             onLoadingChange(false)
         }
@@ -1561,7 +1578,7 @@ private fun EmbedPlayerContainer(
                         }
 
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                            if (newProgress >= 65 && !hasRevealedPlayer) {
+                            if (newProgress >= 35 && !hasRevealedPlayer) {
                                 hasRevealedPlayer = true
                                 onLoadingChange(false)
                             }
@@ -1816,26 +1833,7 @@ private fun EmbedPlayerContainer(
             )
         }
 
-        if (isLoading && !hasRevealedPlayer && errorMessage == null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(PitchBlack.copy(alpha = 0.6f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CircularProgressIndicator(color = CrimsonRed)
-                    Text(
-                        text = "Connecting to stream server…",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MutedSilver,
-                    )
-                }
-            }
-        }
+        // Keep embed player completely unobstructed (embed servers show their own loading/play states)
 
         if (errorMessage != null) {
             Box(
