@@ -866,6 +866,15 @@ private fun TvSingleWebViewPlayer(
     val lifecycleOwner = LocalLifecycleOwner.current
     val allowedHost = remember(embedUrl) { Uri.parse(embedUrl).host?.lowercase().orEmpty() }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var hasRevealedPlayer by remember(embedUrl, reloadNonce) { mutableStateOf(false) }
+
+    LaunchedEffect(embedUrl, reloadNonce) {
+        delay(4500L)
+        if (!hasRevealedPlayer) {
+            hasRevealedPlayer = true
+            onLoadingChange(false)
+        }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -926,6 +935,13 @@ private fun TvSingleWebViewPlayer(
                     javaScriptCanOpenWindowsAutomatically = false
                 }
                 webChromeClient = object : WebChromeClient() {
+                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                        if (newProgress >= 65 && !hasRevealedPlayer) {
+                            hasRevealedPlayer = true
+                            onLoadingChange(false)
+                        }
+                    }
+
                     override fun onCreateWindow(
                         view: WebView?,
                         isDialog: Boolean,
@@ -949,10 +965,18 @@ private fun TvSingleWebViewPlayer(
                 }
                 webViewClient = object : WebViewClient() {
                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                        onLoadingChange(true)
+                        if (!hasRevealedPlayer) {
+                            onLoadingChange(true)
+                        }
+                    }
+
+                    override fun onPageCommitVisible(view: WebView?, url: String?) {
+                        hasRevealedPlayer = true
+                        onLoadingChange(false)
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
+                        hasRevealedPlayer = true
                         onLoadingChange(false)
                     }
 
@@ -971,6 +995,13 @@ private fun TvSingleWebViewPlayer(
                                 emptyMap(),
                                 ByteArrayInputStream(ByteArray(0)),
                             )
+                        }
+                        val lowerUrl = url.lowercase(Locale.US)
+                        if (lowerUrl.contains(".m3u8") || lowerUrl.contains(".mpd") || lowerUrl.contains(".mp4") || lowerUrl.endsWith(".ts") || lowerUrl.contains(".ts?")) {
+                            view?.post {
+                                hasRevealedPlayer = true
+                                onLoadingChange(false)
+                            }
                         }
                         if (captureDirectStream && isDirectStreamUrl(url)) {
                             val ref = request?.requestHeaders?.get("Referer") ?: embedUrl
@@ -1042,6 +1073,7 @@ private fun TvSingleWebViewPlayer(
             val targetTag = "$embedUrl#$reloadNonce"
             if (webView.tag != targetTag) {
                 webView.tag = targetTag
+                hasRevealedPlayer = false
                 onLoadingChange(true)
                 webView.loadUrl(embedUrl)
             }

@@ -1432,8 +1432,17 @@ private fun EmbedPlayerContainer(
     }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pageFinished by remember(embedUrl) { mutableStateOf(false) }
+    var hasRevealedPlayer by remember(embedUrl) { mutableStateOf(false) }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
     var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+
+    LaunchedEffect(embedUrl, isLoading) {
+        if (isLoading && !hasRevealedPlayer) {
+            delay(4500L)
+            hasRevealedPlayer = true
+            onLoadingChange(false)
+        }
+    }
 
     LaunchedEffect(exitCustomFullscreenSignal) {
         if (exitCustomFullscreenSignal > 0 && customFullscreenView != null) {
@@ -1551,11 +1560,20 @@ private fun EmbedPlayerContainer(
                             return false
                         }
 
+                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                            if (newProgress >= 65 && !hasRevealedPlayer) {
+                                hasRevealedPlayer = true
+                                onLoadingChange(false)
+                            }
+                        }
+
                         override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                             if (view == null) {
                                 callback?.onCustomViewHidden()
                                 return
                             }
+                            hasRevealedPlayer = true
+                            onLoadingChange(false)
                             customFullscreenCallback = callback
                             customFullscreenView = view
                             onHtmlCustomFullscreenChanged(true)
@@ -1616,11 +1634,19 @@ private fun EmbedPlayerContainer(
                     webViewClient = object : WebViewClient() {
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             pageFinished = false
-                            onLoadingChange(true)
+                            if (!hasRevealedPlayer) {
+                                onLoadingChange(true)
+                            }
+                        }
+
+                        override fun onPageCommitVisible(view: WebView?, url: String?) {
+                            hasRevealedPlayer = true
+                            onLoadingChange(false)
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             pageFinished = true
+                            hasRevealedPlayer = true
                             onLoadingChange(false)
                         }
 
@@ -1639,6 +1665,13 @@ private fun EmbedPlayerContainer(
                                     emptyMap(),
                                     ByteArrayInputStream(ByteArray(0)),
                                 )
+                            }
+                            val lowerUrl = url.lowercase(Locale.US)
+                            if (lowerUrl.contains(".m3u8") || lowerUrl.contains(".mpd") || lowerUrl.contains(".mp4") || lowerUrl.endsWith(".ts") || lowerUrl.contains(".ts?")) {
+                                view?.post {
+                                    hasRevealedPlayer = true
+                                    onLoadingChange(false)
+                                }
                             }
                             if (captureDirectStream && isDirectStreamUrl(url)) {
                                 val ref = request?.requestHeaders?.get("Referer") ?: embedUrl
@@ -1783,7 +1816,7 @@ private fun EmbedPlayerContainer(
             )
         }
 
-        if (isLoading && errorMessage == null) {
+        if (isLoading && !hasRevealedPlayer && errorMessage == null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
